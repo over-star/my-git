@@ -4,7 +4,9 @@ import (
 	"embed"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -89,12 +91,56 @@ func main() {
 		log.Printf("updater init warning: %v", err)
 	}
 
+	winState := st.GetWindowState()
+	startState := application.WindowStateNormal
+	if winState.Maximised {
+		startState = application.WindowStateMaximised
+	}
+
+	var winMu sync.Mutex
+	lastWindowState := winState
+	var saveWinTimer *time.Timer
+
+	captureAndSaveWindowState := func() {
+		if mainWin == nil || mainWin.IsMinimised() {
+			return
+		}
+		maximised := mainWin.IsMaximised()
+		winMu.Lock()
+		if saveWinTimer != nil {
+			saveWinTimer.Stop()
+			saveWinTimer = nil
+		}
+		next := lastWindowState
+		next.Maximised = maximised
+		if !maximised {
+			w, h := mainWin.Size()
+			if w >= store.MinWindowWidth && h >= store.MinWindowHeight {
+				next.Width = w
+				next.Height = h
+			}
+		}
+		lastWindowState = next
+		winMu.Unlock()
+		st.SaveWindowState(next)
+	}
+
+	scheduleWindowSave := func() {
+		winMu.Lock()
+		if saveWinTimer != nil {
+			saveWinTimer.Stop()
+		}
+		saveWinTimer = time.AfterFunc(300*time.Millisecond, captureAndSaveWindowState)
+		winMu.Unlock()
+	}
+
 	mainWin = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:                      "mygit",
-		Width:                      1380,
-		Height:                     860,
-		MinWidth:                   1024,
-		MinHeight:                  640,
+		Width:                      winState.Width,
+		Height:                     winState.Height,
+		MinWidth:                   store.MinWindowWidth,
+		MinHeight:                  store.MinWindowHeight,
+		StartState:                 startState,
 		Frameless:                  true,
 		DefaultContextMenuDisabled: true,
 		Mac: application.MacWindow{
@@ -106,7 +152,19 @@ func main() {
 		URL:              "/",
 	})
 
+	for _, ev := range []events.WindowEventType{
+		events.Common.WindowDidResize,
+		events.Common.WindowMaximise,
+		events.Common.WindowUnMaximise,
+		events.Common.WindowRestore,
+	} {
+		mainWin.OnWindowEvent(ev, func(_ *application.WindowEvent) {
+			scheduleWindowSave()
+		})
+	}
+
 	mainWin.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
+		captureAndSaveWindowState()
 		if allowQuit.Load() {
 			return
 		}
@@ -123,6 +181,7 @@ func main() {
 	})
 	trayMenu.AddSeparator()
 	trayMenu.Add("退出 mygit").OnClick(func(_ *application.Context) {
+		captureAndSaveWindowState()
 		allowQuit.Store(true)
 		app.Quit()
 	})

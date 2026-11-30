@@ -908,7 +908,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="grid grid-cols-2 gap-0.5 p-0.5 mb-1 rounded-md bg-[#e2e8f0]/75 border border-[#cbd5e1]/60">
               <button
                 type="button"
-                title="Only show commits reachable from the selected branch"
+                title="仅显示所选分支可达的提交"
                 onClick={() => onChangeBranchScopeMode("branch")}
                 className={`px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
                   branchScopeMode === "branch"
@@ -916,11 +916,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     : "text-[#64748b] hover:text-[#0b1c30]"
                 }`}
               >
-                Selected Only
+                仅所选分支
               </button>
               <button
                 type="button"
-                title="Show commits across all branches (clicking a branch highlights its tip)"
+                title="显示所有分支的提交（点击分支可高亮其最新提交）"
                 onClick={() => onChangeBranchScopeMode("all")}
                 className={`px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
                   branchScopeMode === "all"
@@ -928,7 +928,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     : "text-[#64748b] hover:text-[#0b1c30]"
                 }`}
               >
-                All Commits
+                全部提交
               </button>
             </div>
 

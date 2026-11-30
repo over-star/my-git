@@ -76,7 +76,7 @@ func TestAppSettingsPersistence(t *testing.T) {
 	}
 
 	def := st.GetAppSettings()
-	if !def.AutoCheckUpdates || def.FontSize != 13 || def.DiffFontSize != 12 || !def.AutoRefreshOnFocus || def.DefaultHistoryScope != "all" {
+	if !def.AutoCheckUpdates || def.FontSize != 13 || def.DiffFontSize != 12 || def.FontFamily != "default" || !def.AutoRefreshOnFocus || def.DefaultHistoryScope != "all" {
 		t.Fatalf("unexpected default settings: %+v", def)
 	}
 
@@ -84,12 +84,13 @@ func TestAppSettingsPersistence(t *testing.T) {
 		AutoCheckUpdates:    false,
 		FontSize:            15,
 		DiffFontSize:        14,
+		FontFamily:          "yahei",
 		AutoRefreshOnFocus:  false,
 		DefaultHistoryScope: "branch",
 		IgnoreWhitespace:    true,
 		GithubToken:         "ghp_example_token",
 	})
-	if saved.AutoCheckUpdates || saved.FontSize != 15 || saved.DiffFontSize != 14 || saved.AutoRefreshOnFocus || saved.DefaultHistoryScope != "branch" || !saved.IgnoreWhitespace || saved.GithubToken != "ghp_example_token" {
+	if saved.AutoCheckUpdates || saved.FontSize != 15 || saved.DiffFontSize != 14 || saved.FontFamily != "yahei" || saved.AutoRefreshOnFocus || saved.DefaultHistoryScope != "branch" || !saved.IgnoreWhitespace || saved.GithubToken != "ghp_example_token" {
 		t.Fatalf("unexpected saved settings: %+v", saved)
 	}
 
@@ -100,5 +101,34 @@ func TestAppSettingsPersistence(t *testing.T) {
 	got := reloaded.GetAppSettings()
 	if got != saved {
 		t.Fatalf("reloaded settings mismatch: got %+v, want %+v", got, saved)
+	}
+}
+
+func TestWindowStatePersistence(t *testing.T) {
+	st := &Store{
+		filePath: filepath.Join(t.TempDir(), "config.json"),
+	}
+
+	def := st.GetWindowState()
+	if def.Width != DefaultWindowWidth || def.Height != DefaultWindowHeight || def.Maximised {
+		t.Fatalf("unexpected default window state: %+v", def)
+	}
+
+	st.SaveWindowState(WindowState{Width: 1600, Height: 960, Maximised: true})
+
+	reloaded := &Store{filePath: st.filePath}
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+	got := reloaded.GetWindowState()
+	if got.Width != 1600 || got.Height != 960 || !got.Maximised {
+		t.Fatalf("reloaded window state mismatch: got %+v", got)
+	}
+
+	// Below minimum bounds should clamp cleanly.
+	st.SaveWindowState(WindowState{Width: 500, Height: 300, Maximised: false})
+	clamped := st.GetWindowState()
+	if clamped.Width != MinWindowWidth || clamped.Height != MinWindowHeight || clamped.Maximised {
+		t.Fatalf("expected clamped window state, got %+v", clamped)
 	}
 }

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState, useEffect } from "react";
 import {
   X,
   Settings,
@@ -16,6 +16,11 @@ import {
 import type { UpdateStatus } from "../../bindings/gitpulse";
 import type { AppSettings } from "../../bindings/gitpulse/internal/store/models";
 import { formatBytes } from "./StatusBadge";
+import {
+  UI_FONT_PRESETS,
+  getUiFontLabel,
+  isPresetUiFont,
+} from "../utils/fonts";
 
 interface AppSettingsModalProps {
   open: boolean;
@@ -67,6 +72,22 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   onRestartUpdate,
   onOpenRelease,
 }) => {
+  const currentFontFamily = (settings.fontFamily || "default").trim() || "default";
+  const isPreset = isPresetUiFont(currentFontFamily);
+  const [showCustomFont, setShowCustomFont] = useState(!isPreset);
+  const [customFontInput, setCustomFontInput] = useState(
+    isPreset ? "" : currentFontFamily
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const preset = isPresetUiFont(currentFontFamily);
+    setShowCustomFont(!preset);
+    if (!preset) {
+      setCustomFontInput(currentFontFamily);
+    }
+  }, [open, currentFontFamily]);
+
   if (!open) return null;
 
   const isUpdateBusy =
@@ -119,6 +140,76 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
             <div className="flex items-center gap-1.5 font-semibold text-[#0b1c30] text-[13px]">
               <Type className="w-4 h-4 text-[#0284c7]" />
               <span>字体与显示</span>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-[#334155]">界面字体</span>
+                <span className="text-[11px] text-[#64748b]">
+                  {getUiFontLabel(currentFontFamily)}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {UI_FONT_PRESETS.map((p) => {
+                  const active = !showCustomFont && currentFontFamily === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      style={{ fontFamily: p.stack }}
+                      onClick={() => {
+                        setShowCustomFont(false);
+                        onUpdateSettings({ fontFamily: p.id });
+                      }}
+                      className={`px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
+                        active
+                          ? "bg-[#0284c7] border-[#0284c7] text-white"
+                          : "bg-white border-[#cbd5e1] text-[#334155] hover:bg-[#f1f5f9]"
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setShowCustomFont(true)}
+                  className={`px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
+                    showCustomFont || !isPreset
+                      ? "bg-[#0284c7] border-[#0284c7] text-white"
+                      : "bg-white border-[#cbd5e1] text-[#334155] hover:bg-[#f1f5f9]"
+                  }`}
+                >
+                  自定义
+                </button>
+              </div>
+              {showCustomFont && (
+                <form
+                  className="flex items-center gap-1.5 mt-1"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = customFontInput.trim();
+                    if (trimmed) {
+                      onUpdateSettings({ fontFamily: trimmed });
+                    }
+                  }}
+                >
+                  <input
+                    type="text"
+                    value={customFontInput}
+                    onChange={(e) => setCustomFontInput(e.target.value)}
+                    placeholder="输入本地已安装字体名称，如：霞鹜文楷、Sarasa UI SC"
+                    className="flex-1 px-2.5 py-1 rounded border border-[#cbd5e1] bg-white text-[11px] text-[#0b1c30] outline-none focus:border-[#0284c7]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!customFontInput.trim()}
+                    className="px-2.5 py-1 rounded bg-[#0284c7] text-white text-[11px] font-medium hover:bg-[#0369a1] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    应用
+                  </button>
+                </form>
+              )}
             </div>
 
             <div className="flex flex-col gap-1.5">
@@ -246,7 +337,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                       : "text-[#475569] hover:text-[#0b1c30]"
                   }`}
                 >
-                  All Commits
+                  全部提交
                 </button>
                 <button
                   type="button"
@@ -259,7 +350,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                       : "text-[#475569] hover:text-[#0b1c30]"
                   }`}
                 >
-                  Selected Only
+                  仅所选分支
                 </button>
               </div>
             </div>
