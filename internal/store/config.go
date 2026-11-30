@@ -5,11 +5,39 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"gitpulse/internal/git"
 )
+
+const (
+	DefaultWindowWidth  = 1380
+	DefaultWindowHeight = 860
+	MinWindowWidth      = 1024
+	MinWindowHeight     = 640
+)
+
+type WindowState struct {
+	Width     int  `json:"width,omitempty"`
+	Height    int  `json:"height,omitempty"`
+	Maximised bool `json:"maximised,omitempty"`
+}
+
+func normalizeWindowState(in WindowState) WindowState {
+	if in.Width <= 0 {
+		in.Width = DefaultWindowWidth
+	} else if in.Width < MinWindowWidth {
+		in.Width = MinWindowWidth
+	}
+	if in.Height <= 0 {
+		in.Height = DefaultWindowHeight
+	} else if in.Height < MinWindowHeight {
+		in.Height = MinWindowHeight
+	}
+	return in
+}
 
 type LayoutState struct {
 	SidebarWidth           float64 `json:"sidebarWidth,omitempty"`
@@ -23,6 +51,7 @@ type AppSettings struct {
 	AutoCheckUpdates    bool   `json:"autoCheckUpdates"`
 	FontSize            int    `json:"fontSize"`
 	DiffFontSize        int    `json:"diffFontSize"`
+	FontFamily          string `json:"fontFamily"`
 	AutoRefreshOnFocus  bool   `json:"autoRefreshOnFocus"`
 	DefaultHistoryScope string `json:"defaultHistoryScope"`
 	IgnoreWhitespace    bool   `json:"ignoreWhitespace"`
@@ -34,6 +63,7 @@ func DefaultAppSettings() AppSettings {
 		AutoCheckUpdates:    true,
 		FontSize:            13,
 		DiffFontSize:        12,
+		FontFamily:          "default",
 		AutoRefreshOnFocus:  true,
 		DefaultHistoryScope: "all",
 	}
@@ -58,6 +88,12 @@ func normalizeAppSettings(in AppSettings) AppSettings {
 	} else if in.DiffFontSize > 18 {
 		in.DiffFontSize = 18
 	}
+	in.FontFamily = strings.TrimSpace(in.FontFamily)
+	if in.FontFamily == "" {
+		in.FontFamily = "default"
+	} else if len(in.FontFamily) > 120 {
+		in.FontFamily = in.FontFamily[:120]
+	}
 	if in.DefaultHistoryScope != "branch" {
 		in.DefaultHistoryScope = "all"
 	}
@@ -70,6 +106,7 @@ type AppState struct {
 	ActiveTab      string              `json:"activeTab"`
 	PinnedBranches map[string][]string `json:"pinnedBranches,omitempty"`
 	Layout         LayoutState         `json:"layout,omitempty"`
+	Window         WindowState         `json:"window,omitempty"`
 	Settings       *AppSettings        `json:"settings,omitempty"`
 }
 
@@ -334,6 +371,23 @@ func (s *Store) SaveLayoutState(layout LayoutState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state.Layout = layout
+	_ = s.saveLocked()
+}
+
+func (s *Store) GetWindowState() WindowState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return normalizeWindowState(s.state.Window)
+}
+
+func (s *Store) SaveWindowState(w WindowState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	norm := normalizeWindowState(w)
+	if s.state.Window == norm {
+		return
+	}
+	s.state.Window = norm
 	_ = s.saveLocked()
 }
 

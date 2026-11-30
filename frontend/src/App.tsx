@@ -84,11 +84,13 @@ import {
   RemoveWorktreeModal,
   WorktreeInUseModal,
 } from "./components/WorktreeModals";
+import { resolveUiFontStack } from "./utils/fonts";
 
 const DEFAULT_APP_SETTINGS: AppSettings = {
   autoCheckUpdates: true,
   fontSize: 13,
   diffFontSize: 12,
+  fontFamily: "default",
   autoRefreshOnFocus: true,
   defaultHistoryScope: "all",
   ignoreWhitespace: false,
@@ -112,6 +114,7 @@ function applyAppFontVars(s: AppSettings) {
   root.style.setProperty("--ui-font-size", `${ui}px`);
   root.style.setProperty("--ui-font-delta", `${ui - 13}px`);
   root.style.setProperty("--diff-font-size", `${diff}px`);
+  root.style.setProperty("--font-sans", resolveUiFontStack(s.fontFamily));
 }
 
 type ViewMode = "history" | "changes" | "conflicts";
@@ -2347,7 +2350,7 @@ export function App() {
                   : "text-[#475569] hover:text-[#0b1c30] hover:bg-[#e5eeff]"
               }`}
             >
-              <span>Staging & Working Tree</span>
+              <span>本地变更</span>
               {changedCount > 0 && (
                 <span
                   className={`px-1.5 rounded-full text-[10px] font-mono font-semibold ${
@@ -2368,7 +2371,7 @@ export function App() {
                   : "text-[#475569] hover:text-[#0b1c30] hover:bg-[#e5eeff]"
               }`}
             >
-              <span>Merge Conflict Resolver</span>
+              <span>冲突解决</span>
               {conflictCount > 0 && (
                 <span className="px-1.5 rounded-full text-[10px] font-mono font-semibold bg-[#dc2626] text-white">
                   {conflictCount}

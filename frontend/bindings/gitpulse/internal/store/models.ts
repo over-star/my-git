@@ -5,6 +5,7 @@ export interface AppSettings {
     "autoCheckUpdates": boolean;
     "fontSize": number;
     "diffFontSize": number;
+    "fontFamily": string;
     "autoRefreshOnFocus": boolean;
     "defaultHistoryScope": string;
     "ignoreWhitespace": boolean;
