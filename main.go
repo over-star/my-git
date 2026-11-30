@@ -17,9 +17,6 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
-//go:embed build/appicon.png
-var trayIcon []byte
-
 func init() {
 	application.RegisterEvent[git.CloneProgressEvent]("clone:progress")
 	application.RegisterEvent[git.CommandEvent]("git:command")
