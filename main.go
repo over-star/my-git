@@ -102,7 +102,7 @@ func main() {
 	var saveWinTimer *time.Timer
 
 	captureAndSaveWindowState := func() {
-		if mainWin == nil || mainWin.IsMinimised() {
+		if mainWin == nil || !mainWin.IsVisible() || mainWin.IsMinimised() {
 			return
 		}
 		maximised := mainWin.IsMaximised()
