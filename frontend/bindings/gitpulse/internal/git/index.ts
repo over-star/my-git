@@ -21,6 +21,7 @@ export type {
     GitConfigBundle,
     GitConfigUpdate,
     GitIdentity,
+    ImageDiffData,
     OpResult,
     RecentCommitMessage,
     RecentRepo,

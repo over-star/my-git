@@ -18,6 +18,7 @@ declare module "@wailsio/runtime" {
             "app:open-repo": string;
             "clone:progress": git$0.CloneProgressEvent;
             "git:command": git$0.CommandEvent;
+            "repo:changed": string;
             "update:status": main$0.UpdateStatus;
         }
     }

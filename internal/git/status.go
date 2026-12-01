@@ -3,6 +3,7 @@ package git
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -749,4 +750,96 @@ func parseRange(r string) (int, int) {
 	}
 	s, _ := strconv.Atoi(r)
 	return s, 1
+}
+
+const maxImagePreviewBytes = 5 * 1024 * 1024
+
+func imageMimeType(relPath string) string {
+	switch strings.ToLower(path.Ext(relPath)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".svg":
+		return "image/svg+xml"
+	case ".bmp":
+		return "image/bmp"
+	case ".ico":
+		return "image/x-icon"
+	default:
+		return ""
+	}
+}
+
+func readGitObjectBytes(ctx context.Context, loc RepoLocation, spec string) ([]byte, int64) {
+	sOut, _, err := RunGit(ctx, loc, "cat-file", "-s", spec)
+	if err != nil {
+		return nil, 0
+	}
+	sz, _ := strconv.ParseInt(strings.TrimSpace(sOut), 10, 64)
+	if sz <= 0 || sz > maxImagePreviewBytes {
+		return nil, sz
+	}
+	out, _, err := RunGit(ctx, loc, "cat-file", "blob", spec)
+	if err != nil {
+		return nil, sz
+	}
+	return []byte(out), sz
+}
+
+func toDataURL(mime string, data []byte) string {
+	if len(data) == 0 || mime == "" {
+		return ""
+	}
+	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
+}
+
+// GetImageDiffData returns base64 data URLs for old and new versions of an image file.
+func GetImageDiffData(ctx context.Context, loc RepoLocation, relPath string, staged bool, isUntracked bool, commitHash string) (ImageDiffData, error) {
+	mime := imageMimeType(relPath)
+	res := ImageDiffData{
+		Path:     relPath,
+		MimeType: mime,
+	}
+	if mime == "" {
+		res.Error = "Unsupported image format"
+		return res, nil
+	}
+
+	var oldBytes, newBytes []byte
+	if strings.TrimSpace(commitHash) != "" {
+		h := strings.TrimSpace(commitHash)
+		oldBytes, res.OldSize = readGitObjectBytes(ctx, loc, h+"^:"+relPath)
+		newBytes, res.NewSize = readGitObjectBytes(ctx, loc, h+":"+relPath)
+	} else if isUntracked && !staged {
+		raw, sz, err := readRepoFileBytes(ctx, loc, relPath, maxImagePreviewBytes)
+		res.NewSize = sz
+		if err == nil && sz <= maxImagePreviewBytes {
+			newBytes = raw
+		}
+	} else if staged {
+		oldBytes, res.OldSize = readGitObjectBytes(ctx, loc, "HEAD:"+relPath)
+		newBytes, res.NewSize = readGitObjectBytes(ctx, loc, ":"+relPath)
+	} else {
+		oldBytes, res.OldSize = readGitObjectBytes(ctx, loc, ":"+relPath)
+		if res.OldSize == 0 && len(oldBytes) == 0 {
+			oldBytes, res.OldSize = readGitObjectBytes(ctx, loc, "HEAD:"+relPath)
+		}
+		raw, sz, err := readRepoFileBytes(ctx, loc, relPath, maxImagePreviewBytes)
+		res.NewSize = sz
+		if err == nil && sz <= maxImagePreviewBytes {
+			newBytes = raw
+		}
+	}
+
+	if res.OldSize > maxImagePreviewBytes || res.NewSize > maxImagePreviewBytes {
+		res.Error = "Image exceeds 5 MB preview limit"
+	}
+	res.OldDataURL = toDataURL(mime, oldBytes)
+	res.NewDataURL = toDataURL(mime, newBytes)
+	return res, nil
 }

@@ -26,6 +26,7 @@ import {
   Sparkles,
   RotateCw,
   FolderTree,
+  Trash2,
 } from "lucide-react";
 import { Events } from "@wailsio/runtime";
 import type {
@@ -72,6 +73,7 @@ import {
   DeleteTagModal,
   DiscardConfirmModal,
   PushTagModal,
+  RemoteErrorModal,
   RenameBranchModal,
   ResetCommitModal,
   RevertCommitModal,
@@ -85,6 +87,8 @@ import {
   WorktreeInUseModal,
 } from "./components/WorktreeModals";
 import { resolveUiFontStack } from "./utils/fonts";
+import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { useRepoAutoWatch } from "./hooks/useRepoAutoWatch";
 
 const DEFAULT_APP_SETTINGS: AppSettings = {
   autoCheckUpdates: true,
@@ -226,6 +230,11 @@ export function App() {
 
   // Remote loading states
   const [remoteBusy, setRemoteBusy] = useState<"fetch" | "pull" | "push" | null>(null);
+  const [pushMenuOpen, setPushMenuOpen] = useState(false);
+  const [forcePushConfirmOpen, setForcePushConfirmOpen] = useState(false);
+  const pushMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const [stashMenuOpen, setStashMenuOpen] = useState(false);
+  const stashMenuRef = React.useRef<HTMLDivElement | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   // Modals
@@ -292,10 +301,16 @@ export function App() {
     source: "local" | "global" | "none";
   }>({ name: "", email: "", source: "none" });
   const [httpsRemotePrompt, setHttpsRemotePrompt] = useState<{
+    op: "fetch" | "pull" | "push" | "tag";
     remoteName: string;
     currentUrl: string;
     sshUrl: string;
     errorMessage: string;
+  } | null>(null);
+  const [remoteErrorModal, setRemoteErrorModal] = useState<{
+    title: string;
+    subtitle?: string;
+    detail: string;
   } | null>(null);
   const [remoteConfigPrompt, setRemoteConfigPrompt] = useState<{
     kind: "NO_REMOTE" | "REMOTE_ACCESS_ERROR" | "NO_UPSTREAM";
@@ -787,19 +802,59 @@ export function App() {
     return () => window.removeEventListener("focus", onFocus);
   }, [activePath, refreshRepo]);
 
-  // Ctrl+F shortcut to jump to History search
+  // Auto-watch active local repo via fsnotify
+  useRepoAutoWatch(activePath, (changedPath) => {
+    refreshRepo(changedPath);
+  });
+
+  // Close push dropdown on outside click
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.key.toLowerCase() === "f") {
-        e.preventDefault();
-        setView("history");
-        const el = document.getElementById("global-quick-search");
-        el?.focus();
+    if (!pushMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (pushMenuRef.current && !pushMenuRef.current.contains(e.target as Node)) {
+        setPushMenuOpen(false);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+    window.addEventListener("mousedown", onDocClick);
+    return () => window.removeEventListener("mousedown", onDocClick);
+  }, [pushMenuOpen]);
+
+  // Close stash dropdown on outside click or Escape
+  useEffect(() => {
+    if (!stashMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (stashMenuRef.current && !stashMenuRef.current.contains(e.target as Node)) {
+        setStashMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setStashMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDocClick);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onDocClick);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [stashMenuOpen]);
+
+  // Global keyboard shortcuts (Ctrl+F, F5/Ctrl+R, Ctrl+1/2/3, Ctrl+W)
+  useKeyboardShortcuts({
+    onFocusSearch: () => {
+      setView("history");
+      const el = document.getElementById("global-quick-search");
+      el?.focus();
+    },
+    onRefresh: () => {
+      if (activePath) refreshRepo(activePath);
+    },
+    onSwitchView: (nextView) => {
+      if (activeRepo) setView(nextView);
+    },
+    onCloseActiveTab: () => {
+      if (activePath) closeTabByPath(activePath);
+    },
+  });
 
   const handleOpenedRepo = (loc: RepoLocation) => {
     const isSameActive = loc.path === activePath;
@@ -845,6 +900,7 @@ export function App() {
 
   const promptHttpsRemoteIfNeeded = async (
     repoPath: string,
+    op: "fetch" | "pull" | "push" | "tag",
     errorMessage: string,
     preferredRemote?: string
   ): Promise<boolean> => {
@@ -859,6 +915,7 @@ export function App() {
       : null;
     if (target && sshCandidate) {
       setHttpsRemotePrompt({
+        op,
         remoteName: target.name,
         currentUrl: target.pushUrl || target.fetchUrl,
         sshUrl: sshCandidate,
@@ -939,12 +996,24 @@ export function App() {
   // --- Remote Actions ---
   const executePush = async (
     repoPath: string,
-    opts?: { fromCommit?: boolean; amended?: boolean }
+    opts?: {
+      fromCommit?: boolean;
+      amended?: boolean;
+      forceWithLease?: boolean;
+      setUpstream?: boolean;
+    }
   ) => {
     if (!repoPath || remoteBusy) return;
     setRemoteBusy("push");
     try {
-      const res = await GitService.Push(repoPath);
+      const res =
+        opts?.forceWithLease || opts?.setUpstream
+          ? await GitService.PushWithOptions(
+              repoPath,
+              Boolean(opts.forceWithLease),
+              Boolean(opts.setUpstream)
+            )
+          : await GitService.Push(repoPath);
       if (res.success) {
         if (opts?.fromCommit) {
           notify(
@@ -960,7 +1029,8 @@ export function App() {
         res.errorCode === "HTTPS_REMOTE" &&
         (await promptHttpsRemoteIfNeeded(
           repoPath,
-          res.message || "HTTPS push failed"
+          "push",
+          res.output?.trim() || res.message || "HTTPS push failed"
         ))
       ) {
         if (opts?.fromCommit) {
@@ -984,21 +1054,25 @@ export function App() {
           );
         }
       } else {
-        notify(
-          "error",
-          opts?.fromCommit
-            ? `Committed locally, but push failed: ${res.message || "push failed"}`
-            : res.message || "push failed"
-        );
+        const detail = res.output?.trim() || res.message || "推送失败";
+        setRemoteErrorModal({
+          title: opts?.fromCommit ? "本地提交成功，但推送失败" : "推送失败",
+          subtitle: opts?.fromCommit
+            ? "你的提交已保存在本地仓库，但推送到远程仓库时发生错误："
+            : "推送到远程仓库时发生错误，具体原因如下：",
+          detail,
+        });
       }
       await refreshRepo(repoPath);
     } catch (err) {
-      notify(
-        "error",
-        opts?.fromCommit
-          ? `Committed locally, but push failed: ${err}`
-          : String(err)
-      );
+      const detail = err instanceof Error ? err.message : String(err);
+      setRemoteErrorModal({
+        title: opts?.fromCommit ? "本地提交成功，但推送失败" : "推送失败",
+        subtitle: opts?.fromCommit
+          ? "你的提交已保存在本地仓库，但推送到远程仓库时发生错误："
+          : "推送到远程仓库时发生错误，具体原因如下：",
+        detail,
+      });
       await refreshRepo(repoPath);
     } finally {
       setRemoteBusy(null);
@@ -1024,6 +1098,15 @@ export function App() {
         notify("error", "Pull resulted in merge conflicts! Resolve them in Conflict Resolver.");
         setView("conflicts");
       } else if (
+        res.errorCode === "HTTPS_REMOTE" &&
+        (await promptHttpsRemoteIfNeeded(
+          activeRepo.path,
+          op,
+          res.output?.trim() || res.message || `HTTPS ${op} failed`
+        ))
+      ) {
+        // HTTPS prompt opened
+      } else if (
         await promptRemoteConfigIfNeeded(
           activeRepo.path,
           op,
@@ -1032,12 +1115,28 @@ export function App() {
         )
       ) {
         // Remote config modal displayed
+      } else if (op === "pull") {
+        const detail = res.output?.trim() || res.message || "拉取失败";
+        setRemoteErrorModal({
+          title: "拉取失败",
+          subtitle: "从远程仓库拉取更新时发生错误，具体原因如下：",
+          detail,
+        });
       } else {
         notify("error", res.message || `${op} failed`);
       }
       await refreshRepo(activeRepo.path);
     } catch (err) {
-      notify("error", String(err));
+      if (op === "pull") {
+        const detail = err instanceof Error ? err.message : String(err);
+        setRemoteErrorModal({
+          title: "拉取失败",
+          subtitle: "从远程仓库拉取更新时发生错误，具体原因如下：",
+          detail,
+        });
+      } else {
+        notify("error", String(err));
+      }
     } finally {
       setRemoteBusy(null);
     }
@@ -1323,6 +1422,24 @@ export function App() {
     }
   };
 
+  const handleRebaseBranch = async (ontoBranch: string) => {
+    if (!activeRepo) return;
+    try {
+      const res = await GitService.RebaseBranch(activeRepo.path, ontoBranch);
+      if (res.success) {
+        notify("success", res.message);
+      } else if (res.errorCode === "CONFLICT") {
+        notify("error", `Rebase conflict onto ${ontoBranch}. Resolve conflicts to continue.`);
+        setView("conflicts");
+      } else {
+        notify("error", res.message || "Rebase failed");
+      }
+      await refreshRepo(activeRepo.path);
+    } catch (err) {
+      notify("error", String(err));
+    }
+  };
+
   const handleCreateBranch = async (name: string, startPoint: string, checkout: boolean) => {
     if (!activeRepo) return;
     setBranchModal({ open: false, startPoint: "", defaultCheckout: true });
@@ -1499,7 +1616,8 @@ export function App() {
         res.errorCode === "HTTPS_REMOTE" &&
         (await promptHttpsRemoteIfNeeded(
           activeRepo.path,
-          res.message || "Push tag failed",
+          "tag",
+          res.output?.trim() || res.message || "Push tag failed",
           remoteName
         ))
       ) {
@@ -1515,10 +1633,20 @@ export function App() {
       ) {
         // Remote config modal displayed
       } else {
-        notify("error", res.message || "Push tag failed");
+        const detail = res.output?.trim() || res.message || "推送标签失败";
+        setRemoteErrorModal({
+          title: "推送标签失败",
+          subtitle: `推送标签 ${tagName} 到 ${remoteName} 时发生错误，具体原因如下：`,
+          detail,
+        });
       }
     } catch (err) {
-      notify("error", String(err));
+      const detail = err instanceof Error ? err.message : String(err);
+      setRemoteErrorModal({
+        title: "推送标签失败",
+        subtitle: `推送标签 ${tagName} 到 ${remoteName} 时发生错误，具体原因如下：`,
+        detail,
+      });
     } finally {
       setTagOpBusy(false);
     }
@@ -1574,6 +1702,7 @@ export function App() {
           remRes.errorCode === "HTTPS_REMOTE" &&
           (await promptHttpsRemoteIfNeeded(
             activeRepo.path,
+            "tag",
             remRes.message || "Delete remote tag failed",
             remoteName
           ))
@@ -1624,6 +1753,7 @@ export function App() {
         res.errorCode === "HTTPS_REMOTE" &&
         (await promptHttpsRemoteIfNeeded(
           activeRepo.path,
+          "tag",
           res.message || "Delete remote tag failed",
           remoteName
         ))
@@ -1662,6 +1792,27 @@ export function App() {
         setView("conflicts");
       } else {
         notify("error", res.message || "Revert failed");
+      }
+      await refreshRepo(activeRepo.path);
+    } catch (err) {
+      notify("error", String(err));
+    }
+  };
+
+  const handleCherryPickCommit = async (commit: CommitItem) => {
+    if (!activeRepo) return;
+    try {
+      const res = await GitService.CherryPickCommit(activeRepo.path, commit.hash);
+      if (res.success) {
+        notify("success", res.message);
+      } else if (res.errorCode === "CONFLICT") {
+        notify(
+          "error",
+          `Cherry-pick of ${commit.shortHash} caused conflicts. Resolve them in Conflict Resolver.`
+        );
+        setView("conflicts");
+      } else {
+        notify("error", res.message || "Cherry-pick failed");
       }
       await refreshRepo(activeRepo.path);
     } catch (err) {
@@ -2134,38 +2285,194 @@ export function App() {
               </span>
             )}
           </button>
-          <button
-            disabled={!activeRepo || remoteBusy !== null}
-            onClick={() => handleRemote("push")}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[12px] font-medium disabled:opacity-45 cursor-pointer transition-colors ${
-              (status?.ahead ?? 0) > 0
-                ? "bg-[#f0f9ff] border border-[#bae6fd] text-[#0369a1] hover:bg-[#e0f2fe]"
-                : "text-[#334155] hover:bg-[#f1f5f9]"
-            }`}
-          >
-            {remoteBusy === "push" ? (
-              <RefreshCw className="w-3.5 h-3.5 text-[#0284c7] animate-spin" />
-            ) : (
-              <ArrowUp className="w-3.5 h-3.5 text-[#0284c7]" />
+          <div ref={pushMenuRef} className="relative inline-flex items-stretch">
+            <button
+              disabled={!activeRepo || remoteBusy !== null}
+              onClick={() => handleRemote("push")}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-l text-[12px] font-medium disabled:opacity-45 cursor-pointer transition-colors ${
+                (status?.ahead ?? 0) > 0
+                  ? "bg-[#f0f9ff] border border-[#bae6fd] text-[#0369a1] hover:bg-[#e0f2fe]"
+                  : "text-[#334155] hover:bg-[#f1f5f9]"
+              }`}
+            >
+              {remoteBusy === "push" ? (
+                <RefreshCw className="w-3.5 h-3.5 text-[#0284c7] animate-spin" />
+              ) : (
+                <ArrowUp className="w-3.5 h-3.5 text-[#0284c7]" />
+              )}
+              <span>Push</span>
+              {(status?.ahead ?? 0) > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-[#0284c7] text-white font-mono text-[10px] font-semibold leading-tight">
+                  ↑{status?.ahead}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              aria-label="Push Options"
+              disabled={!activeRepo || remoteBusy !== null}
+              onClick={() => setPushMenuOpen((v) => !v)}
+              className={`px-1 py-1 rounded-r border-l disabled:opacity-45 cursor-pointer transition-colors ${
+                (status?.ahead ?? 0) > 0
+                  ? "bg-[#f0f9ff] border-[#bae6fd] text-[#0369a1] hover:bg-[#e0f2fe]"
+                  : "border-[#e2e8f0] text-[#64748b] hover:bg-[#f1f5f9]"
+              }`}
+            >
+              <ChevronDown className="w-3 h-3" />
+            </button>
+            {pushMenuOpen && activeRepo && (
+              <div className="absolute left-0 top-full mt-1 z-50 w-56 bg-white border border-[#cbd5e1] rounded-lg shadow-xl py-1 text-[12px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPushMenuOpen(false);
+                    handleRemote("push");
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#f8fafc] text-[#0b1c30] flex items-center gap-2 cursor-pointer"
+                >
+                  <ArrowUp className="w-3.5 h-3.5 text-[#0284c7]" />
+                  <span>Push</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPushMenuOpen(false);
+                    executePush(activeRepo.path, { setUpstream: true });
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#f8fafc] text-[#0b1c30] flex items-center gap-2 cursor-pointer"
+                >
+                  <ArrowUp className="w-3.5 h-3.5 text-[#0284c7]" />
+                  <span>Push &amp; Set Upstream (-u)</span>
+                </button>
+                <div className="my-1 border-t border-[#f1f5f9]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPushMenuOpen(false);
+                    setForcePushConfirmOpen(true);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#fef2f2] text-[#dc2626] flex items-center gap-2 cursor-pointer"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>Force Push (--force-with-lease)</span>
+                </button>
+              </div>
             )}
-            <span>Push</span>
-            {(status?.ahead ?? 0) > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-[#0284c7] text-white font-mono text-[10px] font-semibold leading-tight">
-                ↑{status?.ahead}
-              </span>
-            )}
-          </button>
+          </div>
 
           <div className="h-4 w-px bg-[#e2e8f0] mx-1" />
 
-          <button
-            disabled={!activeRepo}
-            onClick={() => setStashModalOpen(true)}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded hover:bg-[#f1f5f9] text-[12px] font-medium text-[#334155] disabled:opacity-45 cursor-pointer"
-          >
-            <Archive className="w-3.5 h-3.5 text-[#475569]" />
-            Stash
-          </button>
+          <div ref={stashMenuRef} className="relative inline-flex items-stretch">
+            <button
+              disabled={!activeRepo}
+              onClick={() => {
+                setStashMenuOpen(false);
+                setStashModalOpen(true);
+              }}
+              title="Stash working tree changes"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-l hover:bg-[#f1f5f9] text-[12px] font-medium text-[#334155] disabled:opacity-45 cursor-pointer transition-colors"
+            >
+              <Archive className="w-3.5 h-3.5 text-[#475569]" />
+              <span>Stash</span>
+              {stashes.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-[#e2e8f0] text-[#475569] font-mono text-[10px] font-semibold leading-tight">
+                  {stashes.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              aria-label="Stash Options"
+              title="Select a stash to apply"
+              disabled={!activeRepo}
+              onClick={() => setStashMenuOpen((v) => !v)}
+              className="px-1 py-1 rounded-r border-l border-[#e2e8f0] text-[#64748b] hover:bg-[#f1f5f9] disabled:opacity-45 cursor-pointer transition-colors"
+            >
+              <ChevronDown className="w-3 h-3" />
+            </button>
+            {stashMenuOpen && activeRepo && (
+              <div className="absolute left-0 top-full mt-1 z-50 w-80 bg-white border border-[#cbd5e1] rounded-lg shadow-xl py-1 text-[12px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStashMenuOpen(false);
+                    setStashModalOpen(true);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#f8fafc] text-[#0b1c30] flex items-center gap-2 cursor-pointer font-medium"
+                >
+                  <Archive className="w-3.5 h-3.5 text-[#0284c7]" />
+                  <span>Stash Changes...</span>
+                </button>
+                <div className="my-1 border-t border-[#f1f5f9]" />
+                <div className="px-3 py-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#94a3b8]">
+                  <span>Apply Stash</span>
+                  <span className="font-mono">{stashes.length}</span>
+                </div>
+                {stashes.length === 0 ? (
+                  <div className="px-3 py-3 text-center text-[12px] text-[#94a3b8]">
+                    No stashes available
+                  </div>
+                ) : (
+                  <div className="max-h-72 overflow-y-auto">
+                    {stashes.map((s) => (
+                      <div
+                        key={s.ref}
+                        className="group flex items-center gap-1 px-2 py-1 hover:bg-[#f8fafc] transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStashMenuOpen(false);
+                            handleStashOp("apply", s.ref);
+                          }}
+                          title={`Apply ${s.ref} (${s.relativeTime}): ${s.message}`}
+                          className="flex-1 min-w-0 px-1 py-0.5 text-left cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] font-semibold text-[#d97706]">
+                              {s.ref}
+                            </span>
+                            <span className="text-[10px] text-[#94a3b8] shrink-0">
+                              {s.relativeTime}
+                            </span>
+                          </div>
+                          <div className="text-[12px] text-[#0b1c30] truncate">
+                            {s.message}
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-0.5 shrink-0 opacity-70 group-hover:opacity-100">
+                          <button
+                            type="button"
+                            title={`Pop ${s.ref} (Apply & Remove)`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setStashMenuOpen(false);
+                              handleStashOp("pop", s.ref);
+                            }}
+                            className="p-1 rounded hover:bg-[#e2e8f0] text-[#475569] hover:text-[#0b1c30] cursor-pointer"
+                          >
+                            <ArchiveRestore className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title={`Drop ${s.ref}...`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setStashMenuOpen(false);
+                              setDropStashTarget(s);
+                            }}
+                            className="p-1 rounded hover:bg-[#fee2e2] text-[#64748b] hover:text-[#dc2626] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
           <button
             disabled={!activeRepo || stashes.length === 0}
             onClick={() => handleStashOp("pop", "stash@{0}")}
@@ -2645,6 +2952,7 @@ export function App() {
               }}
               onCheckout={handleCheckout}
               onMerge={handleMerge}
+              onRebaseBranch={handleRebaseBranch}
               onRequestDeleteBranch={(name) => setDeleteBranchTarget(name)}
               onRequestDeleteRemoteBranch={(remoteBranch) =>
                 setDeleteRemoteTarget(remoteBranch)
@@ -2785,6 +3093,7 @@ export function App() {
                       baseRef: sha,
                     })
                   }
+                  onCherryPickCommit={handleCherryPickCommit}
                   onRequestRevertCommit={(c) => setRevertTarget(c)}
                   onRequestResetCommit={(c) => setResetTarget(c)}
                   onNotify={notify}
@@ -3080,6 +3389,22 @@ export function App() {
         busy={tagOpBusy}
         onCancel={() => setPushTagTarget(null)}
         onConfirm={executePushTag}
+      />
+
+      <ConfirmDangerModal
+        open={forcePushConfirmOpen}
+        title="Force Push (--force-with-lease)?"
+        description={`This will overwrite the remote branch history for ${
+          status?.branch || "current branch"
+        } if no unexpected remote commits exist.`}
+        confirmLabel="Force Push"
+        onCancel={() => setForcePushConfirmOpen(false)}
+        onConfirm={() => {
+          setForcePushConfirmOpen(false);
+          if (activeRepo) {
+            executePush(activeRepo.path, { forceWithLease: true });
+          }
+        }}
       />
 
       <ConfirmDangerModal
@@ -3587,10 +3912,16 @@ export function App() {
               </div>
               <div className="min-w-0">
                 <h3 className="text-sm font-semibold text-[#0b1c30]">
-                  Push Failed (Remote Uses HTTPS)
+                  {httpsRemotePrompt.op === "fetch"
+                    ? "Fetch Failed (Remote Uses HTTPS)"
+                    : httpsRemotePrompt.op === "pull"
+                    ? "Pull Failed (Remote Uses HTTPS)"
+                    : httpsRemotePrompt.op === "tag"
+                    ? "Tag Operation Failed (Remote Uses HTTPS)"
+                    : "Push Failed (Remote Uses HTTPS)"}
                 </h3>
                 <p className="text-xs text-[#64748b] mt-1">
-                  Remote <code className="font-mono">{httpsRemotePrompt.remoteName}</code> is currently using HTTPS, so SSH keys are not used:
+                  Remote <code className="font-mono">{httpsRemotePrompt.remoteName}</code> is currently using HTTPS without stored credentials, so SSH keys are not used:
                 </p>
                 <div className="mt-2 p-2 rounded bg-[#f8fafc] border border-[#e2e8f0] font-mono text-[11px] flex flex-col gap-1">
                   <div className="text-[#dc2626] break-all">
@@ -3625,17 +3956,33 @@ export function App() {
                     notify("error", setRes.message);
                     return;
                   }
-                  notify("info", `Switched ${p.remoteName} to SSH, pushing...`);
-                  await handleRemote("push");
+                  if (p.op === "tag") {
+                    notify("success", `Switched ${p.remoteName} to SSH, please retry.`);
+                    await refreshRepo(activeRepo.path);
+                    return;
+                  }
+                  notify("info", `Switched ${p.remoteName} to SSH, retrying ${p.op}...`);
+                  await handleRemote(p.op);
                 }}
                 className="px-3 py-1.5 rounded bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-medium cursor-pointer"
               >
-                Switch to SSH & Retry Push
+                {httpsRemotePrompt.op === "fetch"
+                  ? "Switch to SSH & Retry Fetch"
+                  : httpsRemotePrompt.op === "pull"
+                  ? "Switch to SSH & Retry Pull"
+                  : httpsRemotePrompt.op === "tag"
+                  ? "Switch to SSH"
+                  : "Switch to SSH & Retry Push"}
               </button>
             </div>
           </div>
         </div>
       )}
+
+      <RemoteErrorModal
+        error={remoteErrorModal}
+        onClose={() => setRemoteErrorModal(null)}
+      />
 
       {/* TOASTS */}
       <div className="fixed bottom-8 right-4 z-50 flex flex-col gap-1.5 pointer-events-none">

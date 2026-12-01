@@ -104,6 +104,17 @@ type FileDiff struct {
 	RawError   string     `json:"rawError"`
 }
 
+// ImageDiffData holds base64 data URLs for comparing image files before and after a change.
+type ImageDiffData struct {
+	Path       string `json:"path"`
+	MimeType   string `json:"mimeType"`
+	OldDataURL string `json:"oldDataUrl"`
+	NewDataURL string `json:"newDataUrl"`
+	OldSize    int64  `json:"oldSize"`
+	NewSize    int64  `json:"newSize"`
+	Error      string `json:"error,omitempty"`
+}
+
 // RefBadge represents a branch or tag pointing to a commit.
 type RefBadge struct {
 	Name string `json:"name"`

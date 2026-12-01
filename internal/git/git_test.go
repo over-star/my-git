@@ -312,6 +312,138 @@ func TestGitMergeConflictAndAbort(t *testing.T) {
 	}
 }
 
+func TestCherryPickAndRebaseLifecycle(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	loc, err := InitRepo(ctx, dir)
+	if err != nil {
+		t.Fatalf("InitRepo failed: %v", err)
+	}
+	_, _, _ = RunGit(ctx, loc, "config", "user.name", "Test User")
+	_, _, _ = RunGit(ctx, loc, "config", "user.email", "test@example.com")
+
+	if err := os.WriteFile(filepath.Join(dir, "app.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = StageAll(ctx, loc)
+	if res, err := Commit(ctx, loc, "init", "", false); err != nil || !res.Success {
+		t.Fatalf("Commit failed: %+v %v", res, err)
+	}
+
+	// Create feature branch with a conflicting change on app.txt
+	if res, err := CreateBranch(ctx, loc, "feature", "", true); err != nil || !res.Success {
+		t.Fatalf("CreateBranch failed: %+v %v", res, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.txt"), []byte("v2-feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = StageAll(ctx, loc)
+	if res, err := Commit(ctx, loc, "feature change", "", false); err != nil || !res.Success {
+		t.Fatalf("Commit feature failed: %+v %v", res, err)
+	}
+	featOut, _, _ := RunGit(ctx, loc, "rev-parse", "HEAD")
+	featHash := strings.TrimSpace(featOut)
+
+	// Switch back to main/master and make a conflicting commit
+	branches, err := ListBranches(ctx, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseBranch := ""
+	for _, b := range branches {
+		if !b.IsRemote && b.Name != "feature" {
+			baseBranch = b.Name
+			break
+		}
+	}
+	if res, err := CheckoutBranch(ctx, loc, baseBranch, false); err != nil || !res.Success {
+		t.Fatalf("Checkout base failed: %+v %v", res, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.txt"), []byte("v2-main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = StageAll(ctx, loc)
+	if res, err := Commit(ctx, loc, "main change", "", false); err != nil || !res.Success {
+		t.Fatalf("Commit main failed: %+v %v", res, err)
+	}
+
+	// Cherry-pick should report CONFLICT, then resolve & ContinueInProgressOp
+	cpRes, err := CherryPickCommit(ctx, loc, featHash)
+	if err != nil {
+		t.Fatalf("CherryPickCommit error: %v", err)
+	}
+	if cpRes.Success || cpRes.ErrorCode != "CONFLICT" {
+		t.Fatalf("expected CONFLICT on cherry-pick, got: %+v", cpRes)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.txt"), []byte("v2-resolved\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := StageFile(ctx, loc, "app.txt"); err != nil {
+		t.Fatal(err)
+	}
+	contRes, err := ContinueInProgressOp(ctx, loc)
+	if err != nil || !contRes.Success {
+		t.Fatalf("ContinueInProgressOp failed: %+v %v", contRes, err)
+	}
+
+	// Rebase feature onto baseBranch should conflict, then SkipRebase should complete
+	if res, err := CheckoutBranch(ctx, loc, "feature", false); err != nil || !res.Success {
+		t.Fatalf("Checkout feature failed: %+v %v", res, err)
+	}
+	rbRes, err := RebaseBranch(ctx, loc, baseBranch)
+	if err != nil {
+		t.Fatalf("RebaseBranch error: %v", err)
+	}
+	if rbRes.Success || rbRes.ErrorCode != "CONFLICT" {
+		t.Fatalf("expected CONFLICT on rebase, got: %+v", rbRes)
+	}
+	skipRes, err := SkipRebase(ctx, loc)
+	if err != nil || !skipRes.Success {
+		t.Fatalf("SkipRebase failed: %+v %v", skipRes, err)
+	}
+}
+
+func TestPushWithOptionsForceWithLease(t *testing.T) {
+	ctx := context.Background()
+	bareDir := t.TempDir()
+	workDir := t.TempDir()
+
+	bareLoc := ParseRepoLocation(bareDir)
+	if _, stderr, err := RunGit(ctx, bareLoc, "init", "--bare"); err != nil {
+		t.Fatalf("bare init failed: %s (%v)", stderr, err)
+	}
+
+	loc, err := InitRepo(ctx, workDir)
+	if err != nil {
+		t.Fatalf("InitRepo failed: %v", err)
+	}
+	_, _, _ = RunGit(ctx, loc, "config", "user.name", "Test User")
+	_, _, _ = RunGit(ctx, loc, "config", "user.email", "test@example.com")
+	_, _ = SetRemoteURL(ctx, loc, "origin", bareDir)
+
+	if err := os.WriteFile(filepath.Join(workDir, "readme.md"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = StageAll(ctx, loc)
+	_, _ = Commit(ctx, loc, "first", "", false)
+
+	// Push & set upstream
+	if res, err := PushWithOptions(ctx, loc, false, true); err != nil || !res.Success {
+		t.Fatalf("PushWithOptions setUpstream failed: %+v %v", res, err)
+	}
+
+	// Amend commit and force-with-lease push
+	if err := os.WriteFile(filepath.Join(workDir, "readme.md"), []byte("one-amended\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = StageAll(ctx, loc)
+	_, _ = Commit(ctx, loc, "first amended", "", true)
+
+	if res, err := PushWithOptions(ctx, loc, true, false); err != nil || !res.Success {
+		t.Fatalf("PushWithOptions forceWithLease failed: %+v %v", res, err)
+	}
+}
+
 func TestTagLifecycleAndRemotePushDelete(t *testing.T) {
 	ctx := context.Background()
 	bareDir := t.TempDir()

@@ -105,7 +105,12 @@ func classifyRemoteError(ctx context.Context, loc RepoLocation, remoteName strin
 		}
 	}
 
-	if isPush && isHTTP {
+	isHTTPAuthError := strings.Contains(low, "could not read username") ||
+		strings.Contains(low, "could not read password") ||
+		strings.Contains(low, "terminal prompts disabled") ||
+		strings.Contains(low, "authentication failed")
+
+	if isHTTP && (isPush || isHTTPAuthError) {
 		code = "HTTPS_REMOTE"
 	} else if len(remotes) == 0 ||
 		strings.Contains(low, "no configured push destination") ||
@@ -176,6 +181,11 @@ func SetBranchUpstream(ctx context.Context, loc RepoLocation, localBranch, remot
 
 // Push runs git push, automatically adding --set-upstream origin <branch> when no upstream is set.
 func Push(ctx context.Context, loc RepoLocation) (OpResult, error) {
+	return PushWithOptions(ctx, loc, false, false)
+}
+
+// PushWithOptions runs git push with optional --force-with-lease and --set-upstream flags.
+func PushWithOptions(ctx context.Context, loc RepoLocation, forceWithLease bool, setUpstream bool) (OpResult, error) {
 	branchOut, _, berr := RunGit(ctx, loc, "rev-parse", "--abbrev-ref", "HEAD")
 	currentBranch := strings.TrimSpace(branchOut)
 	if berr != nil || currentBranch == "" || currentBranch == "HEAD" {
@@ -184,13 +194,15 @@ func Push(ctx context.Context, loc RepoLocation) (OpResult, error) {
 
 	// Check if upstream exists
 	_, _, uerr := RunGit(ctx, loc, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
-	var args []string
+	needsUpstream := uerr != nil || setUpstream
+	args := []string{"push"}
+	if forceWithLease {
+		args = append(args, "--force-with-lease")
+	}
 	remoteName := ""
-	if uerr != nil {
+	if needsUpstream {
 		remoteName = resolveDefaultRemote(ctx, loc, "")
-		args = []string{"push", "--set-upstream", remoteName, currentBranch}
-	} else {
-		args = []string{"push"}
+		args = append(args, "--set-upstream", remoteName, currentBranch)
 	}
 
 	stdout, stderr, err := RunGitOp(ctx, loc, args...)
@@ -199,7 +211,9 @@ func Push(ctx context.Context, loc RepoLocation) (OpResult, error) {
 		return classifyPushError(ctx, loc, remoteName, stdout, stderr, err), nil
 	}
 	msg := "Push completed"
-	if uerr != nil {
+	if forceWithLease {
+		msg = "Force push (--force-with-lease) completed"
+	} else if needsUpstream {
 		msg = fmt.Sprintf("Pushed and set upstream to %s", currentBranch)
 	}
 	return OpResult{Success: true, Message: msg, Output: combined}, nil
@@ -571,4 +585,32 @@ func AbortMerge(ctx context.Context, loc RepoLocation) (OpResult, error) {
 		return OpResult{Success: false, Message: firstNonEmpty(strings.TrimSpace(stderr), err.Error()), Output: combined}, nil
 	}
 	return OpResult{Success: true, Message: "Aborted " + firstNonEmpty(state, "merge"), Output: combined}, nil
+}
+
+// ContinueInProgressOp continues an active merge, rebase, or cherry-pick after conflicts are resolved.
+func ContinueInProgressOp(ctx context.Context, loc RepoLocation) (OpResult, error) {
+	state, _ := detectMergeState(ctx, loc)
+	var args []string
+	switch state {
+	case "rebase":
+		args = []string{"-c", "core.editor=true", "rebase", "--continue"}
+	case "cherry-pick":
+		args = []string{"-c", "core.editor=true", "cherry-pick", "--continue"}
+	case "merge":
+		args = []string{"-c", "core.editor=true", "merge", "--continue"}
+	default:
+		return OpResult{Success: false, Message: "No merge, rebase, or cherry-pick in progress"}, nil
+	}
+	stdout, stderr, err := RunGitOp(ctx, loc, args...)
+	return classifyMergeOrRebaseResult("Continued "+state, stdout, stderr, err), nil
+}
+
+// SkipRebase skips the current conflicting commit during an active rebase.
+func SkipRebase(ctx context.Context, loc RepoLocation) (OpResult, error) {
+	state, _ := detectMergeState(ctx, loc)
+	if state != "rebase" {
+		return OpResult{Success: false, Message: "No rebase in progress"}, nil
+	}
+	stdout, stderr, err := RunGitOp(ctx, loc, "rebase", "--skip")
+	return classifyMergeOrRebaseResult("Skipped rebase commit", stdout, stderr, err), nil
 }

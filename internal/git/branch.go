@@ -249,16 +249,20 @@ func CreateBranch(ctx context.Context, loc RepoLocation, name, startPoint string
 	return OpResult{Success: true, Message: "Created branch " + name, Output: combined}, nil
 }
 
-// MergeBranch merges the specified branch into the current branch.
-func MergeBranch(ctx context.Context, loc RepoLocation, branchName string) (OpResult, error) {
-	stdout, stderr, err := RunGitOp(ctx, loc, "merge", branchName)
+// classifyMergeOrRebaseResult normalizes conflict and dirty-worktree errors for merge, rebase, and cherry-pick.
+func classifyMergeOrRebaseResult(successMsg, stdout, stderr string, err error) OpResult {
 	combined := strings.TrimSpace(stdout + "\n" + stderr)
 	if err != nil {
 		low := strings.ToLower(combined)
 		code := ""
-		if strings.Contains(low, "conflict") || strings.Contains(low, "automatic merge failed") {
+		if strings.Contains(low, "conflict") ||
+			strings.Contains(low, "automatic merge failed") ||
+			strings.Contains(low, "could not apply") {
 			code = "CONFLICT"
-		} else if strings.Contains(low, "would be overwritten") || strings.Contains(low, "commit your changes or stash them") {
+		} else if strings.Contains(low, "would be overwritten") ||
+			strings.Contains(low, "commit your changes or stash them") ||
+			strings.Contains(low, "cannot rebase: you have unstaged changes") ||
+			strings.Contains(low, "your index contains uncommitted changes") {
 			code = "DIRTY_WORKTREE"
 		}
 		return OpResult{
@@ -266,9 +270,25 @@ func MergeBranch(ctx context.Context, loc RepoLocation, branchName string) (OpRe
 			Message:   firstNonEmpty(strings.TrimSpace(stderr), strings.TrimSpace(stdout), err.Error()),
 			ErrorCode: code,
 			Output:    combined,
-		}, nil
+		}
 	}
-	return OpResult{Success: true, Message: "Merged " + branchName, Output: combined}, nil
+	return OpResult{Success: true, Message: successMsg, Output: combined}
+}
+
+// MergeBranch merges the specified branch into the current branch.
+func MergeBranch(ctx context.Context, loc RepoLocation, branchName string) (OpResult, error) {
+	stdout, stderr, err := RunGitOp(ctx, loc, "merge", branchName)
+	return classifyMergeOrRebaseResult("Merged "+branchName, stdout, stderr, err), nil
+}
+
+// RebaseBranch rebases the current branch onto the specified target branch or ref.
+func RebaseBranch(ctx context.Context, loc RepoLocation, ontoBranch string) (OpResult, error) {
+	ontoBranch = strings.TrimSpace(ontoBranch)
+	if ontoBranch == "" {
+		return OpResult{Success: false, Message: "Target branch is required"}, nil
+	}
+	stdout, stderr, err := RunGitOp(ctx, loc, "rebase", ontoBranch)
+	return classifyMergeOrRebaseResult("Rebased onto "+ontoBranch, stdout, stderr, err), nil
 }
 
 // DeleteBranch deletes a local branch (-d or -D).

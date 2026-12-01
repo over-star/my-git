@@ -39,6 +39,10 @@ export function CheckoutTag(repoPath: string, tagName: string): $CancellableProm
     return $Call.ByID(3602630223, repoPath, tagName);
 }
 
+export function CherryPickCommit(repoPath: string, hash: string): $CancellablePromise<git$0.OpResult> {
+    return $Call.ByID(3746675240, repoPath, hash);
+}
+
 export function CloneRepo(cloneID: string, repoURL: string, targetParent: string, folderName: string): $CancellablePromise<git$0.RepoLocation> {
     return $Call.ByID(2661498454, cloneID, repoURL, targetParent, folderName);
 }
@@ -49,6 +53,10 @@ export function CloseWindow(): $CancellablePromise<void> {
 
 export function Commit(repoPath: string, summary: string, description: string, amend: boolean): $CancellablePromise<git$0.OpResult> {
     return $Call.ByID(471482348, repoPath, summary, description, amend);
+}
+
+export function ContinueInProgressOp(repoPath: string): $CancellablePromise<git$0.OpResult> {
+    return $Call.ByID(2102407523, repoPath);
 }
 
 export function CreateBranch(repoPath: string, name: string, startPoint: string, checkout: boolean): $CancellablePromise<git$0.OpResult> {
@@ -121,6 +129,10 @@ export function GetGitConfig(repoPath: string, distroOverride: string): $Cancell
 
 export function GetGitGlobalVersion(): $CancellablePromise<string> {
     return $Call.ByID(2038079722);
+}
+
+export function GetImageDiffData(repoPath: string, relPath: string, staged: boolean, isUntracked: boolean, commitHash: string): $CancellablePromise<git$0.ImageDiffData> {
+    return $Call.ByID(618442611, repoPath, relPath, staged, isUntracked, commitHash);
 }
 
 export function GetLastCommitMessage(repoPath: string): $CancellablePromise<$models.LastCommitMessage> {
@@ -239,6 +251,14 @@ export function PushTag(repoPath: string, remoteName: string, tagName: string): 
     return $Call.ByID(653298187, repoPath, remoteName, tagName);
 }
 
+export function PushWithOptions(repoPath: string, forceWithLease: boolean, setUpstream: boolean): $CancellablePromise<git$0.OpResult> {
+    return $Call.ByID(4069018889, repoPath, forceWithLease, setUpstream);
+}
+
+export function RebaseBranch(repoPath: string, ontoBranch: string): $CancellablePromise<git$0.OpResult> {
+    return $Call.ByID(2623374309, repoPath, ontoBranch);
+}
+
 export function RemoveRecentRepo(repoPath: string): $CancellablePromise<git$0.RecentRepo[] | null> {
     return $Call.ByID(1638322250, repoPath);
 }
@@ -299,6 +319,10 @@ export function SetRepoConfigKey(repoPath: string, key: string, value: string): 
     return $Call.ByID(1723614848, repoPath, key, value);
 }
 
+export function SkipRebase(repoPath: string): $CancellablePromise<git$0.OpResult> {
+    return $Call.ByID(3922988610, repoPath);
+}
+
 export function StageAll(repoPath: string): $CancellablePromise<void> {
     return $Call.ByID(4059387404, repoPath);
 }
@@ -357,4 +381,8 @@ export function UnstageFile(repoPath: string, relPath: string): $CancellableProm
 
 export function UnstageFiles(repoPath: string, relPaths: string[] | null): $CancellablePromise<void> {
     return $Call.ByID(3894239475, repoPath, relPaths);
+}
+
+export function WatchRepo(repoPath: string): $CancellablePromise<void> {
+    return $Call.ByID(422539044, repoPath);
 }

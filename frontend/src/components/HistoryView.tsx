@@ -56,6 +56,7 @@ interface HistoryViewProps {
   onCreateBranchFromCommit: (sha: string) => void;
   onCreateTagFromCommit: (sha: string) => void;
   onCreateWorktreeFromCommit: (sha: string) => void;
+  onCherryPickCommit?: (commit: CommitItem) => void;
   onRequestRevertCommit: (commit: CommitItem) => void;
   onRequestResetCommit: (commit: CommitItem) => void;
   onNotify: (type: "success" | "error" | "info", msg: string) => void;
@@ -134,6 +135,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onCreateBranchFromCommit,
   onCreateTagFromCommit,
   onCreateWorktreeFromCommit,
+  onCherryPickCommit,
   onRequestRevertCommit,
   onRequestResetCommit,
   onNotify,
@@ -1271,6 +1273,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               diff={fileDiff}
               loading={diffLoading}
               mode={diffMode}
+              repoPath={repo.path}
+              commitHash={selectedHash ?? ""}
               emptyMessage="Select a changed file to inspect its commit diff"
             />
           ) : snapshotLoading ? (
@@ -1377,6 +1381,20 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           </button>
 
           <div className="my-1 border-t border-[#f1f5f9]" />
+
+          {onCherryPickCommit && (
+            <button
+              onClick={() => {
+                const c = ctxMenu.commit;
+                setCtxMenu(null);
+                onCherryPickCommit(c);
+              }}
+              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[#f0f9ff] hover:text-[#0284c7] cursor-pointer"
+            >
+              <GitCommitHorizontal className="w-3.5 h-3.5 text-[#7c3aed]" />
+              <span>Cherry-pick Commit</span>
+            </button>
+          )}
 
           <button
             onClick={() => {

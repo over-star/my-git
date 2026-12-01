@@ -214,7 +214,6 @@ func runGitWithDir(ctx context.Context, loc RepoLocation, skipCD bool, stdinData
 	}
 
 	var cmd *exec.Cmd
-	remoteOp := isRemoteGitOp(args)
 	if loc.IsWSL {
 		wslArgs := []string{"-d", loc.Distro}
 		if !skipCD && loc.LinuxPath != "" {
@@ -225,12 +224,9 @@ func runGitWithDir(ctx context.Context, loc RepoLocation, skipCD bool, stdinData
 		cmd = exec.CommandContext(ctx, "wsl.exe", wslArgs...)
 		env := append(os.Environ(),
 			"LC_ALL=C.UTF-8",
+			"GIT_TERMINAL_PROMPT=0",
 		)
-		wslEnv := "LC_ALL/u"
-		if !remoteOp {
-			env = append(env, "GIT_TERMINAL_PROMPT=0")
-			wslEnv += ":GIT_TERMINAL_PROMPT/u"
-		}
+		wslEnv := "LC_ALL/u:GIT_TERMINAL_PROMPT/u"
 		if sshCmd != "" {
 			env = append(env, "GIT_SSH_COMMAND="+sshCmd)
 			wslEnv += ":GIT_SSH_COMMAND/u"
@@ -244,10 +240,8 @@ func runGitWithDir(ctx context.Context, loc RepoLocation, skipCD bool, stdinData
 		}
 		env := append(os.Environ(),
 			"LC_ALL=C.UTF-8",
+			"GIT_TERMINAL_PROMPT=0",
 		)
-		if !remoteOp {
-			env = append(env, "GIT_TERMINAL_PROMPT=0")
-		}
 		if sshCmd != "" {
 			env = append(env, "GIT_SSH_COMMAND="+sshCmd)
 		}
@@ -284,6 +278,8 @@ func isRemoteGitOp(args []string) bool {
 	return false
 }
 
+const defaultSSHOptions = "-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15"
+
 // resolveDefaultSSHCommand returns a non-interactive SSH command using default SSH keys
 // if the user hasn't explicitly configured GIT_SSH_COMMAND or core.sshCommand.
 func resolveDefaultSSHCommand(ctx context.Context, loc RepoLocation, skipCD bool) string {
@@ -298,24 +294,24 @@ func resolveDefaultSSHCommand(ctx context.Context, loc RepoLocation, skipCD bool
 	if loc.IsWSL {
 		// If WSL2 ~/.ssh has any private key or config, use native WSL ssh with accept-new
 		if wslHasSSHKeys(ctx, loc.Distro) {
-			return "ssh -o StrictHostKeyChecking=accept-new"
+			return "ssh " + defaultSSHOptions
 		}
 		// Otherwise fall back to Windows OpenSSH so WSL2 repos can use Windows default ~/.ssh keys
 		winSSH := "/mnt/c/Windows/System32/OpenSSH/ssh.exe"
 		chk := exec.CommandContext(ctx, "wsl.exe", "-d", loc.Distro, "-e", "test", "-x", winSSH)
 		hideWindow(chk)
 		if chk.Run() == nil {
-			return winSSH + " -o StrictHostKeyChecking=accept-new"
+			return winSSH + " " + defaultSSHOptions
 		}
-		return "ssh -o StrictHostKeyChecking=accept-new"
+		return "ssh " + defaultSSHOptions
 	}
 
 	if runtime.GOOS == "windows" {
 		if p, err := exec.LookPath("ssh.exe"); err == nil {
-			return `"` + strings.ReplaceAll(p, `\`, `/`) + `" -o StrictHostKeyChecking=accept-new`
+			return `"` + strings.ReplaceAll(p, `\`, `/`) + `" ` + defaultSSHOptions
 		}
 	}
-	return "ssh -o StrictHostKeyChecking=accept-new"
+	return "ssh " + defaultSSHOptions
 }
 
 func hasConfiguredSSHCommand(ctx context.Context, loc RepoLocation, skipCD bool) bool {

@@ -105,6 +105,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
   const committing = commitAction !== null;
   const [busyPath, setBusyPath] = useState<string | null>(null);
   const [abortConfirmOpen, setAbortConfirmOpen] = useState(false);
+  const [mergeActionBusy, setMergeActionBusy] = useState<null | "continue" | "skip">(null);
   const autoFilledMergeKeyRef = useRef("");
 
   const [recentOpen, setRecentOpen] = useState(false);
@@ -199,6 +200,43 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeSection, unstaged, staged, selected]);
+
+  // Press Delete to discard selected unstaged changes
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Delete" || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) {
+        return;
+      }
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = activeEl?.tagName?.toUpperCase();
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        activeEl?.isContentEditable
+      ) {
+        return;
+      }
+      if (abortConfirmOpen || document.querySelector(".fixed.inset-0")) {
+        return;
+      }
+      if (activeSection === "unstaged" && multiPaths.length > 0) {
+        const set = new Set(multiPaths);
+        const targets = unstaged.filter((f) => set.has(f.path));
+        if (targets.length > 0) {
+          e.preventDefault();
+          onConfirmDiscard(targets);
+        }
+        return;
+      }
+      if (selected && !selected.staged) {
+        e.preventDefault();
+        onConfirmDiscard([selected.file]);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeSection, multiPaths, unstaged, selected, abortConfirmOpen, onConfirmDiscard]);
 
   const handleRowSelect = (
     e: React.MouseEvent,
@@ -567,6 +605,46 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
     }
   };
 
+  const handleContinueOp = async () => {
+    if (mergeActionBusy) return;
+    setMergeActionBusy("continue");
+    try {
+      const res = await GitService.ContinueInProgressOp(repo.path);
+      if (res.success) {
+        onNotify("success", res.message);
+      } else if (res.errorCode === "CONFLICT") {
+        onNotify("error", "New conflict encountered. Resolve conflicts to continue.");
+      } else {
+        onNotify("error", res.message);
+      }
+      await onRefresh();
+    } catch (err) {
+      onNotify("error", String(err));
+    } finally {
+      setMergeActionBusy(null);
+    }
+  };
+
+  const handleSkipRebase = async () => {
+    if (mergeActionBusy) return;
+    setMergeActionBusy("skip");
+    try {
+      const res = await GitService.SkipRebase(repo.path);
+      if (res.success) {
+        onNotify("info", res.message);
+      } else if (res.errorCode === "CONFLICT") {
+        onNotify("error", "Next commit also has conflicts.");
+      } else {
+        onNotify("error", res.message);
+      }
+      await onRefresh();
+    } catch (err) {
+      onNotify("error", String(err));
+    } finally {
+      setMergeActionBusy(null);
+    }
+  };
+
   const summaryTooLong = summary.length > SUMMARY_RECOMMENDED_LIMIT;
   const effectiveCommitMode: "commit" | "commit-push" = status?.isDetached
     ? "commit"
@@ -576,6 +654,25 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
     commitDisabled || pushBusy || Boolean(status?.isDetached);
   const activeCommitDisabled =
     effectiveCommitMode === "commit-push" ? commitPushDisabled : commitDisabled;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter") return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = activeEl?.tagName?.toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || activeEl?.isContentEditable) {
+        return;
+      }
+      e.preventDefault();
+      if (e.shiftKey) {
+        if (!commitPushDisabled) handleCommit(true);
+      } else if (!activeCommitDisabled) {
+        handleCommit(effectiveCommitMode === "commit-push");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [commitPushDisabled, activeCommitDisabled, effectiveCommitMode]);
 
   const applyRepoConfigKey = async (key: string, value: string) => {
     const res = await GitService.SetRepoConfigKey(repo.path, key, value);
@@ -629,12 +726,42 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                 Open Conflict Resolver
               </button>
             )}
+            {conflicted.length === 0 && mergeState !== "" && (
+              <button
+                disabled={mergeActionBusy !== null}
+                onClick={handleContinueOp}
+                className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-[#16a34a] text-white hover:bg-[#15803d] disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                {mergeActionBusy === "continue"
+                  ? "Continuing..."
+                  : mergeState === "rebase"
+                  ? "Continue Rebase"
+                  : mergeState === "cherry-pick"
+                  ? "Continue Cherry-pick"
+                  : "Continue Merge"}
+              </button>
+            )}
+            {mergeState === "rebase" && (
+              <button
+                disabled={mergeActionBusy !== null}
+                onClick={handleSkipRebase}
+                className="px-2.5 py-1 rounded text-[11px] font-medium bg-white border border-[#cbd5e1] text-[#334155] hover:bg-[#f1f5f9] disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                {mergeActionBusy === "skip" ? "Skipping..." : "Skip Commit"}
+              </button>
+            )}
             <button
+              disabled={mergeActionBusy !== null}
               onClick={() => setAbortConfirmOpen(true)}
-              className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-white border border-[#fecaca] text-[#dc2626] hover:bg-[#fee2e2] transition-colors cursor-pointer"
+              className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-white border border-[#fecaca] text-[#dc2626] hover:bg-[#fee2e2] disabled:opacity-50 transition-colors cursor-pointer"
             >
               <XCircle className="w-3.5 h-3.5" />
-              Abort Merge
+              {mergeState === "rebase"
+                ? "Abort Rebase"
+                : mergeState === "cherry-pick"
+                ? "Abort Cherry-pick"
+                : "Abort Merge"}
             </button>
           </div>
         </div>
@@ -723,7 +850,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                 {activeSection === "unstaged" && multiPaths.length > 1 && (
                   <>
                     <button
-                      title="Discard all selected files"
+                      title="Discard all selected files (Del)"
                       onClick={() => {
                         const set = new Set(multiPaths);
                         onConfirmDiscard(unstaged.filter((f) => set.has(f.path)));
@@ -823,7 +950,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                           </button>
                         )}
                         <button
-                          title="Discard changes"
+                          title="Discard changes (Del)"
                           onClick={(e) => {
                             e.stopPropagation();
                             if (
@@ -1410,6 +1537,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                   </button>
                   {!selected.staged && (
                     <button
+                      title="Discard changes (Del)"
                       onClick={() => onConfirmDiscard([selected.file])}
                       className="flex items-center gap-1 px-2 py-1 rounded bg-[#fef2f2] border border-[#fecaca] hover:bg-[#fee2e2] text-[11px] text-[#dc2626] cursor-pointer"
                     >
@@ -1445,6 +1573,9 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                 diff={diff}
                 loading={diffLoading}
                 mode={diffMode}
+                repoPath={repo.path}
+                staged={selected.staged}
+                isUntracked={selected.file.status === "?"}
                 onDisableFileMode={() => applyRepoConfigKey("core.filemode", "false")}
                 onDisableAutoCRLF={() => applyRepoConfigKey("core.autocrlf", "false")}
                 onRestoreFile={

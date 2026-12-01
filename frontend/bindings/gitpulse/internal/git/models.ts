@@ -270,6 +270,19 @@ export interface GitIdentity {
 }
 
 /**
+ * ImageDiffData holds base64 data URLs for comparing image files before and after a change.
+ */
+export interface ImageDiffData {
+    "path": string;
+    "mimeType": string;
+    "oldDataUrl": string;
+    "newDataUrl": string;
+    "oldSize": number;
+    "newSize": number;
+    "error"?: string;
+}
+
+/**
  * OpResult reports the result of mutating Git operations.
  */
 export interface OpResult {

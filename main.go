@@ -22,6 +22,7 @@ func init() {
 	application.RegisterEvent[git.CommandEvent]("git:command")
 	application.RegisterEvent[UpdateStatus]("update:status")
 	application.RegisterEvent[string]("app:open-repo")
+	application.RegisterEvent[string]("repo:changed")
 }
 
 func main() {

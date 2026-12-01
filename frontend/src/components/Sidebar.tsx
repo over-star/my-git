@@ -59,6 +59,7 @@ interface SidebarProps {
   onTogglePinBranch: (fullName: string) => void;
   onCheckout: (name: string, isRemote: boolean) => void;
   onMerge: (name: string) => void;
+  onRebaseBranch?: (name: string) => void;
   onRequestDeleteBranch: (name: string) => void;
   onRequestDeleteRemoteBranch: (remoteBranch: string) => void;
   onRequestRenameBranch: (name: string) => void;
@@ -178,6 +179,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onTogglePinBranch,
   onCheckout,
   onMerge,
+  onRebaseBranch,
   onRequestDeleteBranch,
   onRequestDeleteRemoteBranch,
   onRequestRenameBranch,
@@ -1276,6 +1278,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <GitMerge className="w-3.5 h-3.5 text-[#7c3aed]" />
               <span className="truncate">Merge into {currentBranch || "HEAD"}</span>
+            </button>
+          )}
+
+          {!selectedBranch.isCurrent && onRebaseBranch && (
+            <button
+              onClick={() => {
+                const b = selectedBranch;
+                setCtxMenu(null);
+                onRebaseBranch(b.name);
+              }}
+              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[#f0f9ff] hover:text-[#0284c7] cursor-pointer"
+            >
+              <GitBranch className="w-3.5 h-3.5 text-[#0284c7]" />
+              <span className="truncate">Rebase {currentBranch || "HEAD"} onto {selectedBranch.name}</span>
             </button>
           )}
 

@@ -1009,3 +1009,96 @@ export const ConfirmDangerModal: React.FC<{
     </div>
   );
 };
+
+export const RemoteErrorModal: React.FC<{
+  error: {
+    title: string;
+    subtitle?: string;
+    detail: string;
+  } | null;
+  onClose: () => void;
+}> = ({ error, onClose }) => {
+  const [copied, setCopied] = useState(false);
+
+  React.useEffect(() => {
+    setCopied(false);
+  }, [error]);
+
+  React.useEffect(() => {
+    if (!error) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [error, onClose]);
+
+  if (!error) return null;
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(error.detail);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-[#0f172a]/30 backdrop-blur-[2px] flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg bg-white border border-[#cbd5e1] rounded-xl shadow-xl p-4 flex flex-col gap-3"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start gap-3">
+          <div className="w-8 h-8 rounded-full bg-[#fef2f2] text-[#dc2626] flex items-center justify-center shrink-0">
+            <AlertTriangle className="w-4 h-4" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-sm font-semibold text-[#0b1c30]">
+                {error.title}
+              </h3>
+              <button
+                type="button"
+                onClick={onClose}
+                className="text-[#64748b] hover:text-[#0b1c30] cursor-pointer shrink-0"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {error.subtitle && (
+              <p className="text-xs text-[#64748b] mt-1 leading-relaxed">
+                {error.subtitle}
+              </p>
+            )}
+            <pre className="mt-2 p-2.5 rounded bg-[#fef2f2] border border-[#fecaca] text-[11px] font-mono text-[#991b1b] whitespace-pre-wrap break-words max-h-64 overflow-y-auto select-text">
+              {error.detail}
+            </pre>
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="px-3 py-1.5 rounded bg-white border border-[#e2e8f0] hover:bg-[#f8fafc] text-xs font-medium text-[#334155] cursor-pointer"
+          >
+            {copied ? "已复制" : "复制错误信息"}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 rounded bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-medium cursor-pointer"
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -590,6 +590,20 @@ func RevertCommit(ctx context.Context, loc RepoLocation, hash string, isMerge bo
 	return OpResult{Success: true, Message: "Reverted commit " + short, Output: combined}, nil
 }
 
+// CherryPickCommit applies the changes introduced by the specified commit onto the current HEAD.
+func CherryPickCommit(ctx context.Context, loc RepoLocation, hash string) (OpResult, error) {
+	hash = strings.TrimSpace(hash)
+	if hash == "" {
+		return OpResult{Success: false, Message: "Commit hash is required"}, nil
+	}
+	stdout, stderr, err := RunGitOp(ctx, loc, "cherry-pick", hash)
+	short := hash
+	if len(short) > 7 {
+		short = short[:7]
+	}
+	return classifyMergeOrRebaseResult("Cherry-picked commit "+short, stdout, stderr, err), nil
+}
+
 // ResetToCommit resets the current branch HEAD to the specified commit with mode soft, mixed, or hard.
 func ResetToCommit(ctx context.Context, loc RepoLocation, hash, mode string) (OpResult, error) {
 	hash = strings.TrimSpace(hash)

@@ -1,21 +1,41 @@
-import React, { useMemo } from "react";
-import { FileArchive, AlertCircle, ShieldAlert } from "lucide-react";
-import type { DiffLine, FileDiff } from "../../bindings/gitpulse/internal/git/models";
+import React, { useEffect, useMemo, useState } from "react";
+import { FileArchive, AlertCircle, ShieldAlert, Image as ImageIcon } from "lucide-react";
+import type {
+  DiffLine,
+  FileDiff,
+  ImageDiffData,
+} from "../../bindings/gitpulse/internal/git/models";
+import { GitService } from "../../bindings/gitpulse";
 import { formatBytes } from "./StatusBadge";
+import { computeIntraLineDiff, type IntraLineSegment } from "../utils/intraLineDiff";
 
 interface DiffViewerProps {
   diff: FileDiff | null;
   loading?: boolean;
   mode: "unified" | "split";
   emptyMessage?: string;
+  repoPath?: string;
+  staged?: boolean;
+  isUntracked?: boolean;
+  commitHash?: string;
   onDisableFileMode?: () => void;
   onDisableAutoCRLF?: () => void;
   onRestoreFile?: () => void;
 }
 
+const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"]);
+
+function isImagePath(p: string): boolean {
+  const dot = p.lastIndexOf(".");
+  if (dot < 0) return false;
+  return IMAGE_EXTS.has(p.slice(dot).toLowerCase());
+}
+
 interface SplitRow {
   left: DiffLine | null;
   right: DiffLine | null;
+  leftSegs?: IntraLineSegment[];
+  rightSegs?: IntraLineSegment[];
 }
 
 function buildSplitRows(lines: DiffLine[]): SplitRow[] {
@@ -40,11 +60,18 @@ function buildSplitRows(lines: DiffLine[]): SplitRow[] {
         i++;
       }
       const max = Math.max(dels.length, adds.length);
+      const pairCount = Math.min(dels.length, adds.length);
       for (let k = 0; k < max; k++) {
-        rows.push({
-          left: k < dels.length ? dels[k] : null,
-          right: k < adds.length ? adds[k] : null,
-        });
+        const left = k < dels.length ? dels[k] : null;
+        const right = k < adds.length ? adds[k] : null;
+        let leftSegs: IntraLineSegment[] | undefined;
+        let rightSegs: IntraLineSegment[] | undefined;
+        if (k < pairCount && left && right) {
+          const intra = computeIntraLineDiff(left.content, right.content);
+          leftSegs = intra.oldSegments;
+          rightSegs = intra.newSegments;
+        }
+        rows.push({ left, right, leftSegs, rightSegs });
       }
       continue;
     }
@@ -56,16 +83,101 @@ function buildSplitRows(lines: DiffLine[]): SplitRow[] {
   return rows;
 }
 
+function buildUnifiedLineSegs(lines: DiffLine[]): (IntraLineSegment[] | undefined)[] {
+  const segs: (IntraLineSegment[] | undefined)[] = new Array(lines.length).fill(undefined);
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i].type !== "del") {
+      i++;
+      continue;
+    }
+    const delStart = i;
+    while (i < lines.length && lines[i].type === "del") i++;
+    const delEnd = i;
+    const addStart = i;
+    while (i < lines.length && lines[i].type === "add") i++;
+    const addEnd = i;
+    const pairCount = Math.min(delEnd - delStart, addEnd - addStart);
+    for (let k = 0; k < pairCount; k++) {
+      const intra = computeIntraLineDiff(
+        lines[delStart + k].content,
+        lines[addStart + k].content
+      );
+      segs[delStart + k] = intra.oldSegments;
+      segs[addStart + k] = intra.newSegments;
+    }
+  }
+  return segs;
+}
+
+function renderLineContent(
+  content: string,
+  segs: IntraLineSegment[] | undefined,
+  kind: "add" | "del" | "context"
+) {
+  if (!segs || segs.length === 0) return content;
+  const highlightCls =
+    kind === "del"
+      ? "bg-[#fca5a5]/70 text-[#450a0a] rounded-[2px]"
+      : "bg-[#86efac]/70 text-[#052e16] rounded-[2px]";
+  return segs.map((s, idx) =>
+    s.changed ? (
+      <span key={idx} className={highlightCls}>
+        {s.text}
+      </span>
+    ) : (
+      <React.Fragment key={idx}>{s.text}</React.Fragment>
+    )
+  );
+}
+
 export const DiffViewer: React.FC<DiffViewerProps> = ({
   diff,
   loading,
   mode,
   emptyMessage = "Select a file to inspect its diff",
+  repoPath,
+  staged,
+  isUntracked,
+  commitHash,
   onDisableFileMode,
   onDisableAutoCRLF,
   onRestoreFile,
 }) => {
   const hunks = diff?.hunks ?? [];
+  const [imageDiff, setImageDiff] = useState<ImageDiffData | null>(null);
+  const [imageLoading, setImageLoading] = useState(false);
+
+  const isImg = Boolean(diff?.isBinary && diff?.path && isImagePath(diff.path) && repoPath);
+
+  useEffect(() => {
+    if (!isImg || !diff || !repoPath) {
+      setImageDiff(null);
+      setImageLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setImageLoading(true);
+    GitService.GetImageDiffData(
+      repoPath,
+      diff.path,
+      Boolean(staged),
+      Boolean(isUntracked),
+      commitHash ?? ""
+    )
+      .then((res) => {
+        if (!cancelled) setImageDiff(res);
+      })
+      .catch(() => {
+        if (!cancelled) setImageDiff(null);
+      })
+      .finally(() => {
+        if (!cancelled) setImageLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isImg, diff?.path, diff?.oldSize, diff?.newSize, repoPath, staged, isUntracked, commitHash]);
 
   const splitHunks = useMemo(() => {
     if (mode !== "split") return [];
@@ -73,6 +185,11 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       header: h.header,
       rows: buildSplitRows(h.lines ?? []),
     }));
+  }, [hunks, mode]);
+
+  const unifiedSegsByHunk = useMemo(() => {
+    if (mode !== "unified") return [];
+    return hunks.map((h) => buildUnifiedLineSegs(h.lines ?? []));
   }, [hunks, mode]);
 
   if (loading) {
@@ -107,6 +224,87 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
 
   if (diff.isBinary) {
     const delta = diff.newSize - diff.oldSize;
+    if (isImg && (imageLoading || (imageDiff && (imageDiff.oldDataUrl || imageDiff.newDataUrl)))) {
+      return (
+        <div className="flex-1 min-h-0 overflow-auto bg-white p-5">
+          <div className="max-w-4xl mx-auto">
+            <div className="flex items-center justify-between gap-3 mb-3 pb-2 border-b border-[#e2e8f0]">
+              <div className="flex items-center gap-2 min-w-0">
+                <ImageIcon className="w-4 h-4 text-[#0284c7] shrink-0" />
+                <span className="text-xs font-mono font-semibold text-[#0b1c30] truncate">
+                  {diff.path}
+                </span>
+              </div>
+              <div className="text-[11px] font-mono text-[#64748b] shrink-0">
+                {formatBytes(diff.oldSize)} → {formatBytes(diff.newSize)}
+              </div>
+            </div>
+            {imageLoading ? (
+              <div className="flex items-center justify-center py-12 text-xs text-[#64748b]">
+                Loading image preview...
+              </div>
+            ) : imageDiff?.error ? (
+              <div className="text-xs text-[#d97706] bg-[#fffbeb] border border-[#fde68a] rounded px-3 py-2">
+                {imageDiff.error}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="rounded-lg border border-[#fecaca] bg-[#fef2f2]/40 overflow-hidden">
+                  <div className="px-3 py-1.5 bg-[#fef2f2] border-b border-[#fecaca] flex items-center justify-between text-[11px] font-medium text-[#b91c1c]">
+                    <span>Before</span>
+                    <span className="font-mono">{formatBytes(imageDiff?.oldSize ?? diff.oldSize)}</span>
+                  </div>
+                  <div
+                    className="p-4 flex items-center justify-center min-h-[180px]"
+                    style={{
+                      backgroundImage:
+                        "linear-gradient(45deg, #f1f5f9 25%, transparent 25%), linear-gradient(-45deg, #f1f5f9 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #f1f5f9 75%), linear-gradient(-45deg, transparent 75%, #f1f5f9 75%)",
+                      backgroundSize: "16px 16px",
+                      backgroundPosition: "0 0, 0 8px, 8px -8px, -8px 0px",
+                    }}
+                  >
+                    {imageDiff?.oldDataUrl ? (
+                      <img
+                        src={imageDiff.oldDataUrl}
+                        alt={`Before ${diff.path}`}
+                        className="max-w-full max-h-[360px] object-contain shadow-sm"
+                      />
+                    ) : (
+                      <span className="text-xs text-[#94a3b8] italic">No previous image</span>
+                    )}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#bbf7d0] bg-[#f0fdf4]/40 overflow-hidden">
+                  <div className="px-3 py-1.5 bg-[#f0fdf4] border-b border-[#bbf7d0] flex items-center justify-between text-[11px] font-medium text-[#15803d]">
+                    <span>After</span>
+                    <span className="font-mono">{formatBytes(imageDiff?.newSize ?? diff.newSize)}</span>
+                  </div>
+                  <div
+                    className="p-4 flex items-center justify-center min-h-[180px]"
+                    style={{
+                      backgroundImage:
+                        "linear-gradient(45deg, #f1f5f9 25%, transparent 25%), linear-gradient(-45deg, #f1f5f9 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #f1f5f9 75%), linear-gradient(-45deg, transparent 75%, #f1f5f9 75%)",
+                      backgroundSize: "16px 16px",
+                      backgroundPosition: "0 0, 0 8px, 8px -8px, -8px 0px",
+                    }}
+                  >
+                    {imageDiff?.newDataUrl ? (
+                      <img
+                        src={imageDiff.newDataUrl}
+                        alt={`After ${diff.path}`}
+                        className="max-w-full max-h-[360px] object-contain shadow-sm"
+                      />
+                    ) : (
+                      <span className="text-xs text-[#94a3b8] italic">Deleted</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="flex-1 flex items-center justify-center bg-white p-6">
         <div className="max-w-md w-full rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-5 text-center">
@@ -234,7 +432,11 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                             <span className="inline-block w-3 select-none opacity-70">
                               {row.left.type === "del" ? "-" : " "}
                             </span>
-                            {row.left.content}
+                            {renderLineContent(
+                              row.left.content,
+                              row.leftSegs,
+                              row.left.type === "del" ? "del" : "context"
+                            )}
                           </>
                         ) : (
                           ""
@@ -286,7 +488,11 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                             <span className="inline-block w-3 select-none opacity-70">
                               {row.right.type === "add" ? "+" : " "}
                             </span>
-                            {row.right.content}
+                            {renderLineContent(
+                              row.right.content,
+                              row.rightSegs,
+                              row.right.type === "add" ? "add" : "context"
+                            )}
                           </>
                         ) : (
                           ""
@@ -361,7 +567,11 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                         {isAdd ? "+" : isDel ? "-" : " "}
                       </td>
                       <td className="pr-6 whitespace-pre select-text">
-                        {line.content}
+                        {renderLineContent(
+                          line.content,
+                          unifiedSegsByHunk[hi]?.[li],
+                          isAdd ? "add" : isDel ? "del" : "context"
+                        )}
                       </td>
                     </tr>
                   );

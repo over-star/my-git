@@ -8,15 +8,29 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"gitpulse/internal/git"
 	"gitpulse/internal/store"
+	"gitpulse/internal/watch"
 )
 
 type GitService struct {
-	app   *application.App
-	store *store.Store
+	app     *application.App
+	store   *store.Store
+	watcher *watch.RepoWatcher
 }
 
 func NewGitService(st *store.Store) *GitService {
-	return &GitService{store: st}
+	s := &GitService{store: st}
+	s.watcher = watch.NewRepoWatcher(func(repoPath string) {
+		if s.app != nil {
+			s.app.Event.Emit("repo:changed", repoPath)
+		}
+	})
+	return s
+}
+
+func (s *GitService) WatchRepo(repoPath string) {
+	if s.watcher != nil {
+		s.watcher.Watch(repoPath)
+	}
 }
 
 func (s *GitService) SetApp(app *application.App) {
@@ -241,6 +255,12 @@ func (s *GitService) GetWorkingDiff(repoPath, relPath string, staged, isUntracke
 	return git.GetWorkingDiff(ctx, git.ParseRepoLocation(repoPath), relPath, staged, isUntracked, ignoreWhitespace)
 }
 
+func (s *GitService) GetImageDiffData(repoPath, relPath string, staged, isUntracked bool, commitHash string) (git.ImageDiffData, error) {
+	ctx, cancel := s.ctx()
+	defer cancel()
+	return git.GetImageDiffData(ctx, git.ParseRepoLocation(repoPath), relPath, staged, isUntracked, commitHash)
+}
+
 // --- Commits & History ---
 
 func (s *GitService) Commit(repoPath, summary, description string, amend bool) (git.OpResult, error) {
@@ -298,6 +318,12 @@ func (s *GitService) RevertCommit(repoPath, hash string, isMerge bool) (git.OpRe
 	return git.RevertCommit(ctx, git.ParseRepoLocation(repoPath), hash, isMerge)
 }
 
+func (s *GitService) CherryPickCommit(repoPath, hash string) (git.OpResult, error) {
+	ctx, cancel := s.opCtx()
+	defer cancel()
+	return git.CherryPickCommit(ctx, git.ParseRepoLocation(repoPath), hash)
+}
+
 func (s *GitService) ResetToCommit(repoPath, hash, mode string) (git.OpResult, error) {
 	ctx, cancel := s.opCtx()
 	defer cancel()
@@ -340,6 +366,12 @@ func (s *GitService) MergeBranch(repoPath, branchName string) (git.OpResult, err
 	ctx, cancel := s.opCtx()
 	defer cancel()
 	return git.MergeBranch(ctx, git.ParseRepoLocation(repoPath), branchName)
+}
+
+func (s *GitService) RebaseBranch(repoPath, ontoBranch string) (git.OpResult, error) {
+	ctx, cancel := s.opCtx()
+	defer cancel()
+	return git.RebaseBranch(ctx, git.ParseRepoLocation(repoPath), ontoBranch)
 }
 
 func (s *GitService) DeleteBranch(repoPath, name string, force bool) (git.OpResult, error) {
@@ -500,6 +532,12 @@ func (s *GitService) Push(repoPath string) (git.OpResult, error) {
 	return git.Push(ctx, git.ParseRepoLocation(repoPath))
 }
 
+func (s *GitService) PushWithOptions(repoPath string, forceWithLease, setUpstream bool) (git.OpResult, error) {
+	ctx, cancel := s.longOpCtx()
+	defer cancel()
+	return git.PushWithOptions(ctx, git.ParseRepoLocation(repoPath), forceWithLease, setUpstream)
+}
+
 func (s *GitService) ListRemotes(repoPath string) ([]git.RemoteInfo, error) {
 	ctx, cancel := s.ctx()
 	defer cancel()
@@ -547,6 +585,18 @@ func (s *GitService) AbortMerge(repoPath string) (git.OpResult, error) {
 	ctx, cancel := s.opCtx()
 	defer cancel()
 	return git.AbortMerge(ctx, git.ParseRepoLocation(repoPath))
+}
+
+func (s *GitService) ContinueInProgressOp(repoPath string) (git.OpResult, error) {
+	ctx, cancel := s.opCtx()
+	defer cancel()
+	return git.ContinueInProgressOp(ctx, git.ParseRepoLocation(repoPath))
+}
+
+func (s *GitService) SkipRebase(repoPath string) (git.OpResult, error) {
+	ctx, cancel := s.opCtx()
+	defer cancel()
+	return git.SkipRebase(ctx, git.ParseRepoLocation(repoPath))
 }
 
 // --- OS Integration ---
