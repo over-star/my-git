@@ -104,6 +104,14 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
   >(null);
   const committing = commitAction !== null;
   const [busyPath, setBusyPath] = useState<string | null>(null);
+  const [partialBusy, setPartialBusy] = useState(false);
+  const [discardPatchConfirm, setDiscardPatchConfirm] = useState<{
+    filePath: string;
+    staged: boolean;
+    isUntracked: boolean;
+    hunkIndex: number;
+    lineIndices: number[];
+  } | null>(null);
   const [abortConfirmOpen, setAbortConfirmOpen] = useState(false);
   const [mergeActionBusy, setMergeActionBusy] = useState<null | "continue" | "skip">(null);
   const autoFilledMergeKeyRef = useRef("");
@@ -413,6 +421,59 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
     } catch (err) {
       onNotify("error", `Unstage all failed: ${err}`);
     }
+  };
+
+  const executeApplyHunkAction = async (
+    filePath: string,
+    stagedFlag: boolean,
+    isUntrackedFlag: boolean,
+    action: "stage" | "unstage" | "discard",
+    hunkIndex: number,
+    lineIndices: number[]
+  ) => {
+    setPartialBusy(true);
+    try {
+      await GitService.ApplyHunkPatch(
+        repo.path,
+        filePath,
+        stagedFlag,
+        isUntrackedFlag,
+        action,
+        hunkIndex,
+        lineIndices
+      );
+      await onRefresh();
+    } catch (err) {
+      onNotify("error", `${action} failed: ${err}`);
+    } finally {
+      setPartialBusy(false);
+    }
+  };
+
+  const handleApplyHunkAction = (
+    action: "stage" | "unstage" | "discard",
+    hunkIndex: number,
+    lineIndices: number[]
+  ) => {
+    if (!selected) return;
+    if (action === "discard") {
+      setDiscardPatchConfirm({
+        filePath: selected.file.path,
+        staged: selected.staged,
+        isUntracked: selected.file.status === "?",
+        hunkIndex,
+        lineIndices,
+      });
+      return;
+    }
+    void executeApplyHunkAction(
+      selected.file.path,
+      selected.staged,
+      selected.file.status === "?",
+      action,
+      hunkIndex,
+      lineIndices
+    );
   };
 
   const mergeState = status?.mergeState ?? "";
@@ -1583,6 +1644,16 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                     ? () => onConfirmDiscard([selected.file])
                     : undefined
                 }
+                canPartialOperate={!ignoreWhitespace && !diff?.truncated}
+                partialDisabledReason={
+                  ignoreWhitespace
+                    ? "关闭「忽略空白差异」后可使用块/行级暂存与丢弃"
+                    : diff?.truncated
+                    ? "文件过大已截断，请使用整文件操作"
+                    : undefined
+                }
+                partialBusy={partialBusy}
+                onApplyHunkAction={handleApplyHunkAction}
               />
             </>
           ) : (
@@ -1606,6 +1677,38 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
         confirmLabel="Abort Merge"
         onCancel={() => setAbortConfirmOpen(false)}
         onConfirm={handleAbortMerge}
+      />
+
+      <ConfirmDangerModal
+        open={discardPatchConfirm !== null}
+        title={
+          discardPatchConfirm && discardPatchConfirm.lineIndices.length > 0
+            ? `Discard ${discardPatchConfirm.lineIndices.length} Selected Line(s)?`
+            : "Discard Hunk Changes?"
+        }
+        description={
+          discardPatchConfirm
+            ? `This will permanently discard the selected ${
+                discardPatchConfirm.lineIndices.length > 0 ? "lines" : "hunk"
+              } in "${discardPatchConfirm.filePath}". This action cannot be undone.`
+            : ""
+        }
+        confirmLabel="Discard"
+        onCancel={() => setDiscardPatchConfirm(null)}
+        onConfirm={() => {
+          const target = discardPatchConfirm;
+          setDiscardPatchConfirm(null);
+          if (target) {
+            void executeApplyHunkAction(
+              target.filePath,
+              target.staged,
+              target.isUntracked,
+              "discard",
+              target.hunkIndex,
+              target.lineIndices
+            );
+          }
+        }}
       />
     </div>
   );

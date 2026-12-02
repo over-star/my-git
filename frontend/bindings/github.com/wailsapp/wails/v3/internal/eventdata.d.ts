@@ -16,8 +16,10 @@ declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
             "app:open-repo": string;
+            "app:window-focus": boolean;
             "clone:progress": git$0.CloneProgressEvent;
             "git:command": git$0.CommandEvent;
+            "remote:progress": git$0.RemoteProgressEvent;
             "repo:changed": string;
             "update:status": main$0.UpdateStatus;
         }

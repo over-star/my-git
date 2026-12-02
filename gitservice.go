@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -12,13 +13,18 @@ import (
 )
 
 type GitService struct {
-	app     *application.App
-	store   *store.Store
-	watcher *watch.RepoWatcher
+	app        *application.App
+	store      *store.Store
+	watcher    *watch.RepoWatcher
+	remoteOpMu sync.Mutex
+	remoteOps  map[string]context.CancelFunc
 }
 
 func NewGitService(st *store.Store) *GitService {
-	s := &GitService{store: st}
+	s := &GitService{
+		store:     st,
+		remoteOps: make(map[string]context.CancelFunc),
+	}
 	s.watcher = watch.NewRepoWatcher(func(repoPath string) {
 		if s.app != nil {
 			s.app.Event.Emit("repo:changed", repoPath)
@@ -247,6 +253,12 @@ func (s *GitService) DiscardFiles(repoPath string, tracked, untracked []string) 
 	ctx, cancel := s.opCtx()
 	defer cancel()
 	return git.DiscardFiles(ctx, git.ParseRepoLocation(repoPath), tracked, untracked)
+}
+
+func (s *GitService) ApplyHunkPatch(repoPath, relPath string, staged, isUntracked bool, action string, hunkIndex int, lineIndices []int) error {
+	ctx, cancel := s.opCtx()
+	defer cancel()
+	return git.ApplyHunkPatch(ctx, git.ParseRepoLocation(repoPath), relPath, staged, isUntracked, action, hunkIndex, lineIndices)
 }
 
 func (s *GitService) GetWorkingDiff(repoPath, relPath string, staged, isUntracked, ignoreWhitespace bool) (git.FileDiff, error) {
@@ -514,16 +526,77 @@ func (s *GitService) PruneWorktrees(repoPath string) (git.OpResult, error) {
 
 // --- Remote Sync & Conflict Resolution ---
 
+func (s *GitService) registerRemoteOp(opID string, cancel context.CancelFunc) func() {
+	id := strings.TrimSpace(opID)
+	if id == "" || cancel == nil {
+		return func() {}
+	}
+	s.remoteOpMu.Lock()
+	if s.remoteOps == nil {
+		s.remoteOps = make(map[string]context.CancelFunc)
+	}
+	s.remoteOps[id] = cancel
+	s.remoteOpMu.Unlock()
+	return func() {
+		s.remoteOpMu.Lock()
+		delete(s.remoteOps, id)
+		s.remoteOpMu.Unlock()
+	}
+}
+
+func (s *GitService) emitRemoteProgress(ev git.RemoteProgressEvent) {
+	if s.app != nil {
+		s.app.Event.Emit("remote:progress", ev)
+	}
+}
+
+func (s *GitService) CancelRemoteOp(opID string) bool {
+	id := strings.TrimSpace(opID)
+	s.remoteOpMu.Lock()
+	defer s.remoteOpMu.Unlock()
+	if id == "" {
+		cancelled := false
+		for k, fn := range s.remoteOps {
+			fn()
+			delete(s.remoteOps, k)
+			cancelled = true
+		}
+		return cancelled
+	}
+	if fn, ok := s.remoteOps[id]; ok {
+		fn()
+		delete(s.remoteOps, id)
+		return true
+	}
+	return false
+}
+
 func (s *GitService) Fetch(repoPath string) (git.OpResult, error) {
 	ctx, cancel := s.longOpCtx()
 	defer cancel()
 	return git.Fetch(ctx, git.ParseRepoLocation(repoPath))
 }
 
+func (s *GitService) FetchWithProgress(opID, repoPath string) (git.OpResult, error) {
+	ctx, cancel := s.longOpCtx()
+	defer cancel()
+	cleanup := s.registerRemoteOp(opID, cancel)
+	defer cleanup()
+	return git.FetchWithProgress(ctx, git.ParseRepoLocation(repoPath), opID, s.emitRemoteProgress)
+}
+
 func (s *GitService) Pull(repoPath string) (git.OpResult, error) {
 	ctx, cancel := s.longOpCtx()
 	defer cancel()
 	return git.Pull(ctx, git.ParseRepoLocation(repoPath))
+}
+
+func (s *GitService) PullWithProgress(opID, repoPath string) (git.OpResult, error) {
+	ctx, cancel := s.longOpCtx()
+	defer cancel()
+	cleanup := s.registerRemoteOp(opID, cancel)
+	defer cleanup()
+	return git.PullWithProgress(ctx, git.ParseRepoLocation(repoPath), opID, s.emitRemoteProgress)
 }
 
 func (s *GitService) Push(repoPath string) (git.OpResult, error) {
@@ -536,6 +609,14 @@ func (s *GitService) PushWithOptions(repoPath string, forceWithLease, setUpstrea
 	ctx, cancel := s.longOpCtx()
 	defer cancel()
 	return git.PushWithOptions(ctx, git.ParseRepoLocation(repoPath), forceWithLease, setUpstream)
+}
+
+func (s *GitService) PushWithProgress(opID, repoPath string, forceWithLease, setUpstream bool) (git.OpResult, error) {
+	ctx, cancel := s.longOpCtx()
+	defer cancel()
+	cleanup := s.registerRemoteOp(opID, cancel)
+	defer cleanup()
+	return git.PushWithOptionsProgress(ctx, git.ParseRepoLocation(repoPath), opID, forceWithLease, setUpstream, s.emitRemoteProgress)
 }
 
 func (s *GitService) ListRemotes(repoPath string) ([]git.RemoteInfo, error) {

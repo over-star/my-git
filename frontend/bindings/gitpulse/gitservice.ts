@@ -27,8 +27,16 @@ export function AddWorktree(repoPath: string, targetPath: string, branch: string
     return $Call.ByID(3403308361, repoPath, targetPath, branch, baseRef, createBranch, detach, force);
 }
 
+export function ApplyHunkPatch(repoPath: string, relPath: string, staged: boolean, isUntracked: boolean, action: string, hunkIndex: number, lineIndices: number[] | null): $CancellablePromise<void> {
+    return $Call.ByID(3353244659, repoPath, relPath, staged, isUntracked, action, hunkIndex, lineIndices);
+}
+
 export function BrowseWSLDir(distro: string, linuxPath: string): $CancellablePromise<$models.WSLBrowseResult> {
     return $Call.ByID(2952605726, distro, linuxPath);
+}
+
+export function CancelRemoteOp(opID: string): $CancellablePromise<boolean> {
+    return $Call.ByID(3442079102, opID);
 }
 
 export function CheckoutBranch(repoPath: string, branchName: string, isRemote: boolean): $CancellablePromise<git$0.OpResult> {
@@ -93,6 +101,10 @@ export function DiscardFiles(repoPath: string, tracked: string[] | null, untrack
 
 export function Fetch(repoPath: string): $CancellablePromise<git$0.OpResult> {
     return $Call.ByID(3105763379, repoPath);
+}
+
+export function FetchWithProgress(opID: string, repoPath: string): $CancellablePromise<git$0.OpResult> {
+    return $Call.ByID(1200915876, opID, repoPath);
 }
 
 export function GetAppSettings(): $CancellablePromise<store$0.AppSettings> {
@@ -243,6 +255,10 @@ export function Pull(repoPath: string): $CancellablePromise<git$0.OpResult> {
     return $Call.ByID(3924717390, repoPath);
 }
 
+export function PullWithProgress(opID: string, repoPath: string): $CancellablePromise<git$0.OpResult> {
+    return $Call.ByID(3356098741, opID, repoPath);
+}
+
 export function Push(repoPath: string): $CancellablePromise<git$0.OpResult> {
     return $Call.ByID(4024544461, repoPath);
 }
@@ -253,6 +269,10 @@ export function PushTag(repoPath: string, remoteName: string, tagName: string): 
 
 export function PushWithOptions(repoPath: string, forceWithLease: boolean, setUpstream: boolean): $CancellablePromise<git$0.OpResult> {
     return $Call.ByID(4069018889, repoPath, forceWithLease, setUpstream);
+}
+
+export function PushWithProgress(opID: string, repoPath: string, forceWithLease: boolean, setUpstream: boolean): $CancellablePromise<git$0.OpResult> {
+    return $Call.ByID(661441914, opID, repoPath, forceWithLease, setUpstream);
 }
 
 export function RebaseBranch(repoPath: string, ontoBranch: string): $CancellablePromise<git$0.OpResult> {

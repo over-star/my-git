@@ -3,6 +3,7 @@ package git
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,46 +17,198 @@ import (
 
 var percentRe = regexp.MustCompile(`(\d{1,3})%`)
 
+func parseProgressLine(line, defaultStage string) (string, int) {
+	pct := 0
+	if m := percentRe.FindStringSubmatch(line); len(m) == 2 {
+		pct, _ = strconv.Atoi(m[1])
+		if pct > 100 {
+			pct = 100
+		}
+	}
+	stage := defaultStage
+	switch {
+	case strings.Contains(line, "Enumerating objects"):
+		stage = "Enumerating objects"
+	case strings.Contains(line, "Counting objects"):
+		stage = "Counting objects"
+	case strings.Contains(line, "Compressing objects"):
+		stage = "Compressing objects"
+	case strings.Contains(line, "Receiving objects"):
+		stage = "Receiving objects"
+	case strings.Contains(line, "Resolving deltas"):
+		stage = "Resolving deltas"
+	case strings.Contains(line, "Writing objects"):
+		stage = "Writing objects"
+	case strings.Contains(line, "Unpacking objects"):
+		stage = "Unpacking objects"
+	case strings.Contains(line, "Updating files"):
+		stage = "Updating files"
+	}
+	return stage, pct
+}
+
+func isContextCancelled(ctx context.Context, err error) bool {
+	return (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) || errors.Is(err, context.Canceled)
+}
+
+func emitRemoteFinalProgress(onProgress func(RemoteProgressEvent), opID, repoPath, op string, res OpResult) {
+	if onProgress == nil {
+		return
+	}
+	if res.Success {
+		onProgress(RemoteProgressEvent{
+			OpID:     opID,
+			RepoPath: repoPath,
+			Op:       op,
+			Stage:    "Completed",
+			Percent:  100,
+			Message:  res.Message,
+			Done:     true,
+		})
+		return
+	}
+	stage := "Failed"
+	errVal := firstNonEmpty(res.Message, res.ErrorCode, "Failed")
+	if res.ErrorCode == "CANCELLED" {
+		stage = "Cancelled"
+		errVal = "CANCELLED"
+	}
+	onProgress(RemoteProgressEvent{
+		OpID:     opID,
+		RepoPath: repoPath,
+		Op:       op,
+		Stage:    stage,
+		Percent:  0,
+		Message:  res.Message,
+		Done:     true,
+		Error:    errVal,
+	})
+}
+
+func makeProgressLineHandler(onProgress func(RemoteProgressEvent), opID, repoPath, op, defaultStage string) func(string) {
+	if onProgress == nil {
+		return nil
+	}
+	return func(line string) {
+		stage, pct := parseProgressLine(line, defaultStage)
+		onProgress(RemoteProgressEvent{
+			OpID:     opID,
+			RepoPath: repoPath,
+			Op:       op,
+			Stage:    stage,
+			Percent:  pct,
+			Message:  line,
+		})
+	}
+}
+
 // Fetch runs git fetch --all --prune.
 func Fetch(ctx context.Context, loc RepoLocation) (OpResult, error) {
-	remotes, _ := ListRemotes(ctx, loc)
+	return FetchWithProgress(ctx, loc, "", nil)
+}
+
+// FetchWithProgress runs git fetch --all --prune --progress and streams progress events.
+func FetchWithProgress(ctx context.Context, loc RepoLocation, opID string, onProgress func(RemoteProgressEvent)) (OpResult, error) {
+	remotes, listErr := ListRemotes(ctx, loc)
+	if isContextCancelled(ctx, listErr) {
+		res := OpResult{Success: false, Message: "Fetch cancelled", ErrorCode: "CANCELLED"}
+		emitRemoteFinalProgress(onProgress, opID, loc.Path, "fetch", res)
+		return res, nil
+	}
 	if len(remotes) == 0 {
-		return OpResult{
+		res := OpResult{
 			Success:   false,
 			Message:   "No remote configured for this repository",
 			ErrorCode: "NO_REMOTE",
 			Output:    "fatal: No remote repository configured.",
-		}, nil
+		}
+		emitRemoteFinalProgress(onProgress, opID, loc.Path, "fetch", res)
+		return res, nil
 	}
-	stdout, stderr, err := RunGitOp(ctx, loc, "fetch", "--all", "--prune")
+	if onProgress != nil {
+		onProgress(RemoteProgressEvent{
+			OpID:     opID,
+			RepoPath: loc.Path,
+			Op:       "fetch",
+			Stage:    "Connecting",
+			Percent:  0,
+			Message:  "Fetching from remote...",
+		})
+	}
+	stdout, stderr, err := RunGitOpWithProgress(
+		ctx,
+		loc,
+		makeProgressLineHandler(onProgress, opID, loc.Path, "fetch", "Fetching"),
+		"fetch", "--all", "--prune", "--progress",
+	)
 	combined := strings.TrimSpace(stdout + "\n" + stderr)
 	if err != nil {
-		return classifyRemoteError(ctx, loc, "", false, stdout, stderr, err, ""), nil
+		if isContextCancelled(ctx, err) {
+			res := OpResult{Success: false, Message: "Fetch cancelled", ErrorCode: "CANCELLED", Output: combined}
+			emitRemoteFinalProgress(onProgress, opID, loc.Path, "fetch", res)
+			return res, nil
+		}
+		res := classifyRemoteError(ctx, loc, "", false, stdout, stderr, err, "")
+		emitRemoteFinalProgress(onProgress, opID, loc.Path, "fetch", res)
+		return res, nil
 	}
-	return OpResult{Success: true, Message: "Fetch completed", Output: combined}, nil
+	res := OpResult{Success: true, Message: "Fetch completed", Output: combined}
+	emitRemoteFinalProgress(onProgress, opID, loc.Path, "fetch", res)
+	return res, nil
 }
 
 // Pull runs git pull and reports merge conflicts clearly.
 func Pull(ctx context.Context, loc RepoLocation) (OpResult, error) {
-	stdout, stderr, err := RunGitOp(ctx, loc, "pull")
+	return PullWithProgress(ctx, loc, "", nil)
+}
+
+// PullWithProgress runs git pull --progress and streams progress events.
+func PullWithProgress(ctx context.Context, loc RepoLocation, opID string, onProgress func(RemoteProgressEvent)) (OpResult, error) {
+	if onProgress != nil {
+		onProgress(RemoteProgressEvent{
+			OpID:     opID,
+			RepoPath: loc.Path,
+			Op:       "pull",
+			Stage:    "Connecting",
+			Percent:  0,
+			Message:  "Pulling from remote...",
+		})
+	}
+	stdout, stderr, err := RunGitOpWithProgress(
+		ctx,
+		loc,
+		makeProgressLineHandler(onProgress, opID, loc.Path, "pull", "Pulling"),
+		"pull", "--progress",
+	)
 	combined := strings.TrimSpace(stdout + "\n" + stderr)
 	if err != nil {
+		if isContextCancelled(ctx, err) {
+			res := OpResult{Success: false, Message: "Pull cancelled", ErrorCode: "CANCELLED", Output: combined}
+			emitRemoteFinalProgress(onProgress, opID, loc.Path, "pull", res)
+			return res, nil
+		}
 		low := strings.ToLower(combined)
 		if strings.Contains(low, "conflict") || strings.Contains(low, "automatic merge failed") {
-			return OpResult{
+			res := OpResult{
 				Success:   false,
 				Message:   firstNonEmpty(strings.TrimSpace(stderr), strings.TrimSpace(stdout), err.Error()),
 				ErrorCode: "CONFLICT",
 				Output:    combined,
-			}, nil
+			}
+			emitRemoteFinalProgress(onProgress, opID, loc.Path, "pull", res)
+			return res, nil
 		}
 		fallbackCode := ""
 		if strings.Contains(low, "no tracking information") {
 			fallbackCode = "NO_UPSTREAM"
 		}
-		return classifyRemoteError(ctx, loc, "", false, stdout, stderr, err, fallbackCode), nil
+		res := classifyRemoteError(ctx, loc, "", false, stdout, stderr, err, fallbackCode)
+		emitRemoteFinalProgress(onProgress, opID, loc.Path, "pull", res)
+		return res, nil
 	}
-	return OpResult{Success: true, Message: "Pull completed", Output: combined}, nil
+	res := OpResult{Success: true, Message: "Pull completed", Output: combined}
+	emitRemoteFinalProgress(onProgress, opID, loc.Path, "pull", res)
+	return res, nil
 }
 
 // resolveDefaultRemote picks preferred if non-empty, otherwise "origin" when present or the first configured remote.
@@ -181,21 +334,28 @@ func SetBranchUpstream(ctx context.Context, loc RepoLocation, localBranch, remot
 
 // Push runs git push, automatically adding --set-upstream origin <branch> when no upstream is set.
 func Push(ctx context.Context, loc RepoLocation) (OpResult, error) {
-	return PushWithOptions(ctx, loc, false, false)
+	return PushWithOptionsProgress(ctx, loc, "", false, false, nil)
 }
 
 // PushWithOptions runs git push with optional --force-with-lease and --set-upstream flags.
 func PushWithOptions(ctx context.Context, loc RepoLocation, forceWithLease bool, setUpstream bool) (OpResult, error) {
+	return PushWithOptionsProgress(ctx, loc, "", forceWithLease, setUpstream, nil)
+}
+
+// PushWithOptionsProgress runs git push --progress with optional flags and streams progress events.
+func PushWithOptionsProgress(ctx context.Context, loc RepoLocation, opID string, forceWithLease bool, setUpstream bool, onProgress func(RemoteProgressEvent)) (OpResult, error) {
 	branchOut, _, berr := RunGit(ctx, loc, "rev-parse", "--abbrev-ref", "HEAD")
 	currentBranch := strings.TrimSpace(branchOut)
 	if berr != nil || currentBranch == "" || currentBranch == "HEAD" {
-		return OpResult{Success: false, Message: "Cannot push from detached HEAD"}, nil
+		res := OpResult{Success: false, Message: "Cannot push from detached HEAD"}
+		emitRemoteFinalProgress(onProgress, opID, loc.Path, "push", res)
+		return res, nil
 	}
 
 	// Check if upstream exists
 	_, _, uerr := RunGit(ctx, loc, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
 	needsUpstream := uerr != nil || setUpstream
-	args := []string{"push"}
+	args := []string{"push", "--progress"}
 	if forceWithLease {
 		args = append(args, "--force-with-lease")
 	}
@@ -205,10 +365,33 @@ func PushWithOptions(ctx context.Context, loc RepoLocation, forceWithLease bool,
 		args = append(args, "--set-upstream", remoteName, currentBranch)
 	}
 
-	stdout, stderr, err := RunGitOp(ctx, loc, args...)
+	if onProgress != nil {
+		onProgress(RemoteProgressEvent{
+			OpID:     opID,
+			RepoPath: loc.Path,
+			Op:       "push",
+			Stage:    "Connecting",
+			Percent:  0,
+			Message:  "Pushing to remote...",
+		})
+	}
+
+	stdout, stderr, err := RunGitOpWithProgress(
+		ctx,
+		loc,
+		makeProgressLineHandler(onProgress, opID, loc.Path, "push", "Pushing"),
+		args...,
+	)
 	combined := strings.TrimSpace(stdout + "\n" + stderr)
 	if err != nil {
-		return classifyPushError(ctx, loc, remoteName, stdout, stderr, err), nil
+		if isContextCancelled(ctx, err) {
+			res := OpResult{Success: false, Message: "Push cancelled", ErrorCode: "CANCELLED", Output: combined}
+			emitRemoteFinalProgress(onProgress, opID, loc.Path, "push", res)
+			return res, nil
+		}
+		res := classifyPushError(ctx, loc, remoteName, stdout, stderr, err)
+		emitRemoteFinalProgress(onProgress, opID, loc.Path, "push", res)
+		return res, nil
 	}
 	msg := "Push completed"
 	if forceWithLease {
@@ -216,7 +399,9 @@ func PushWithOptions(ctx context.Context, loc RepoLocation, forceWithLease bool,
 	} else if needsUpstream {
 		msg = fmt.Sprintf("Pushed and set upstream to %s", currentBranch)
 	}
-	return OpResult{Success: true, Message: msg, Output: combined}, nil
+	res := OpResult{Success: true, Message: msg, Output: combined}
+	emitRemoteFinalProgress(onProgress, opID, loc.Path, "push", res)
+	return res, nil
 }
 
 // ListRemotes returns configured git remotes and their fetch/push URLs.
@@ -362,23 +547,7 @@ func CloneRepo(ctx context.Context, cloneID, repoURL, targetParent, folderName s
 		if len(lastLines) > 20 {
 			lastLines = lastLines[len(lastLines)-20:]
 		}
-		pct := 0
-		if m := percentRe.FindStringSubmatch(line); len(m) == 2 {
-			pct, _ = strconv.Atoi(m[1])
-		}
-		stage := "Cloning"
-		switch {
-		case strings.Contains(line, "Counting objects"):
-			stage = "Counting objects"
-		case strings.Contains(line, "Compressing objects"):
-			stage = "Compressing objects"
-		case strings.Contains(line, "Receiving objects"):
-			stage = "Receiving objects"
-		case strings.Contains(line, "Resolving deltas"):
-			stage = "Resolving deltas"
-		case strings.Contains(line, "Updating files"):
-			stage = "Updating files"
-		}
+		stage, pct := parseProgressLine(line, "Cloning")
 		if onProgress != nil {
 			onProgress(CloneProgressEvent{
 				ID:      cloneID,

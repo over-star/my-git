@@ -253,6 +253,18 @@ type CloneProgressEvent struct {
 	Error   string `json:"error"`
 }
 
+// RemoteProgressEvent streams fetch, pull, or push progress to the frontend.
+type RemoteProgressEvent struct {
+	OpID     string `json:"opId"`
+	RepoPath string `json:"repoPath"`
+	Op       string `json:"op"` // "fetch", "pull", "push"
+	Stage    string `json:"stage"`
+	Percent  int    `json:"percent"`
+	Message  string `json:"message"`
+	Done     bool   `json:"done"`
+	Error    string `json:"error,omitempty"`
+}
+
 // OpResult reports the result of mutating Git operations.
 type OpResult struct {
 	Success   bool   `json:"success"`

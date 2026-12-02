@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ChevronDown,
   ChevronRight,
@@ -212,6 +213,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [selectedRef, setSelectedRef] = useState<string | null>(null);
   const [copiedBranchKey, setCopiedBranchKey] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement | null>(null);
   const [folderOpenOverrides, setFolderOpenOverrides] = useState<
     Record<string, boolean>
   >({});
@@ -251,11 +253,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
   }, [ctxMenu]);
 
+  useLayoutEffect(() => {
+    if (!ctxMenu || !ctxMenuRef.current) return;
+    const rect = ctxMenuRef.current.getBoundingClientRect();
+    const margin = 8;
+    const maxX = Math.max(margin, window.innerWidth - rect.width - margin);
+    const maxY = Math.max(margin, window.innerHeight - rect.height - margin);
+    const clampedX = Math.max(margin, Math.min(ctxMenu.x, maxX));
+    const clampedY = Math.max(margin, Math.min(ctxMenu.y, maxY));
+    if (clampedX !== ctxMenu.x || clampedY !== ctxMenu.y) {
+      setCtxMenu((prev) =>
+        prev ? { ...prev, x: clampedX, y: clampedY } : prev
+      );
+    }
+  }, [ctxMenu]);
+
   const clampMenuPos = (e: React.MouseEvent, menuHeight: number) => {
     const menuWidth = 240;
+    const margin = 8;
     return {
-      x: Math.min(e.clientX, window.innerWidth - menuWidth - 8),
-      y: Math.min(e.clientY, window.innerHeight - menuHeight - 8),
+      x: Math.max(margin, Math.min(e.clientX, window.innerWidth - menuWidth - margin)),
+      y: Math.max(margin, Math.min(e.clientY, window.innerHeight - menuHeight - margin)),
     };
   };
 
@@ -1144,14 +1162,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* BRANCH CONTEXT MENU */}
-      {selectedBranch && ctxMenu && (
+      {ctxMenu &&
+        createPortal(
+          <>
+            {/* BRANCH CONTEXT MENU */}
+            {selectedBranch && ctxMenu && (
         <div
+          ref={ctxMenuRef}
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-60 bg-white border border-[#cbd5e1] rounded-lg shadow-xl py-1 text-[13px] text-[#0b1c30]"
+          className="fixed z-50 min-w-60 w-max max-w-[min(420px,calc(100vw-16px))] max-h-[calc(100vh-16px)] overflow-y-auto bg-white border border-[#cbd5e1] rounded-lg shadow-xl py-1 text-[13px] text-[#0b1c30]"
         >
-          <div className="px-3 py-1 border-b border-[#f1f5f9] text-[11px] font-mono text-[#64748b] truncate">
+          <div
+            title={selectedBranch.name}
+            className="px-3 py-1 border-b border-[#f1f5f9] text-[11px] font-mono text-[#64748b] truncate"
+          >
             {selectedBranch.name}
           </div>
 
@@ -1180,6 +1205,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           {!selectedBranch.isCurrent && selectedBranchInOtherWorktree ? (
             <button
+              title={`Switch to Worktree (${selectedBranchInOtherWorktree.name})`}
               onClick={() => {
                 const wt = selectedBranchInOtherWorktree;
                 setCtxMenu(null);
@@ -1187,7 +1213,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[#f0fdfa] hover:text-[#0f766e] cursor-pointer"
             >
-              <FolderTree className="w-3.5 h-3.5 text-[#0f766e]" />
+              <FolderTree className="w-3.5 h-3.5 shrink-0 text-[#0f766e]" />
               <span className="truncate">
                 Switch to Worktree ({selectedBranchInOtherWorktree.name})
               </span>
@@ -1221,8 +1247,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }}
             className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[#f0f9ff] hover:text-[#0284c7] cursor-pointer"
           >
-            <FolderTree className="w-3.5 h-3.5 text-[#0f766e]" />
-            <span>
+            <FolderTree className="w-3.5 h-3.5 shrink-0 text-[#0f766e]" />
+            <span className="whitespace-nowrap">
               {selectedBranchInOtherWorktree
                 ? "New Worktree Branch from Here..."
                 : "Open in New Worktree..."}
@@ -1269,6 +1295,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           {!selectedBranch.isCurrent && (
             <button
+              title={`Merge into ${currentBranch || "HEAD"}`}
               onClick={() => {
                 const b = selectedBranch;
                 setCtxMenu(null);
@@ -1276,13 +1303,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[#f0f9ff] hover:text-[#0284c7] cursor-pointer"
             >
-              <GitMerge className="w-3.5 h-3.5 text-[#7c3aed]" />
+              <GitMerge className="w-3.5 h-3.5 shrink-0 text-[#7c3aed]" />
               <span className="truncate">Merge into {currentBranch || "HEAD"}</span>
             </button>
           )}
 
           {!selectedBranch.isCurrent && onRebaseBranch && (
             <button
+              title={`Rebase ${currentBranch || "HEAD"} onto ${selectedBranch.name}`}
               onClick={() => {
                 const b = selectedBranch;
                 setCtxMenu(null);
@@ -1290,8 +1318,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[#f0f9ff] hover:text-[#0284c7] cursor-pointer"
             >
-              <GitBranch className="w-3.5 h-3.5 text-[#0284c7]" />
+              <GitBranch className="w-3.5 h-3.5 shrink-0 text-[#0284c7]" />
               <span className="truncate">Rebase {currentBranch || "HEAD"} onto {selectedBranch.name}</span>
+            </button>
+          )}
+
+          <div className="my-1 border-t border-[#f1f5f9]" />
+
+          <button
+            onClick={() => {
+              const b = selectedBranch;
+              setCtxMenu(null);
+              navigator.clipboard.writeText(b.name);
+              onNotify("info", `已复制分支名: ${b.name}`);
+            }}
+            className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[#f8fafc] text-[#475569] cursor-pointer"
+          >
+            <Copy className="w-3.5 h-3.5 shrink-0" />
+            <span>Copy Branch Name</span>
+          </button>
+
+          {selectedBranch.lastSha && (
+            <button
+              onClick={() => {
+                const b = selectedBranch;
+                setCtxMenu(null);
+                navigator.clipboard.writeText(b.lastSha);
+                onNotify("info", `已复制 SHA: ${b.lastSha}`);
+              }}
+              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[#f8fafc] text-[#475569] cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5 shrink-0" />
+              <span>Copy SHA ({selectedBranch.lastSha})</span>
             </button>
           )}
 
@@ -1331,6 +1389,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           {canDeleteUpstreamBranch && (
             <button
+              title={`Delete Remote (${selectedBranch.upstream})...`}
               onClick={() => {
                 const up = selectedBranch.upstream;
                 setCtxMenu(null);
@@ -1338,7 +1397,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-[#dc2626] hover:bg-[#fef2f2] cursor-pointer"
             >
-              <CloudOff className="w-3.5 h-3.5" />
+              <CloudOff className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">
                 Delete Remote ({selectedBranch.upstream})...
               </span>
@@ -1350,9 +1409,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* TAG CONTEXT MENU */}
       {selectedTag && ctxMenu && (
         <div
+          ref={ctxMenuRef}
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-60 bg-white border border-[#cbd5e1] rounded-lg shadow-xl py-1 text-[13px] text-[#0b1c30]"
+          className="fixed z-50 min-w-60 w-max max-w-[min(420px,calc(100vw-16px))] max-h-[calc(100vh-16px)] overflow-y-auto bg-white border border-[#cbd5e1] rounded-lg shadow-xl py-1 text-[13px] text-[#0b1c30]"
         >
           <div className="px-3 py-1.5 border-b border-[#f1f5f9]">
             <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
@@ -1500,9 +1560,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* STASH CONTEXT MENU */}
       {selectedStash && ctxMenu && (
         <div
+          ref={ctxMenuRef}
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-60 bg-white border border-[#cbd5e1] rounded-lg shadow-xl py-1 text-[13px] text-[#0b1c30]"
+          className="fixed z-50 min-w-60 w-max max-w-[min(420px,calc(100vw-16px))] max-h-[calc(100vh-16px)] overflow-y-auto bg-white border border-[#cbd5e1] rounded-lg shadow-xl py-1 text-[13px] text-[#0b1c30]"
         >
           <div className="px-3 py-1.5 border-b border-[#f1f5f9]">
             <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
@@ -1574,9 +1635,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* WORKTREE CONTEXT MENU */}
       {selectedWorktree && ctxMenu && (
         <div
+          ref={ctxMenuRef}
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-64 bg-white border border-[#cbd5e1] rounded-lg shadow-xl py-1 text-[13px] text-[#0b1c30]"
+          className="fixed z-50 min-w-64 w-max max-w-[min(420px,calc(100vw-16px))] max-h-[calc(100vh-16px)] overflow-y-auto bg-white border border-[#cbd5e1] rounded-lg shadow-xl py-1 text-[13px] text-[#0b1c30]"
         >
           <div className="px-3 py-1.5 border-b border-[#f1f5f9]">
             <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
@@ -1721,6 +1783,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
       )}
+          </>,
+          document.body
+        )}
     </aside>
   );
 };

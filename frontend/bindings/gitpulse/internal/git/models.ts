@@ -344,6 +344,24 @@ export interface RemoteInfo {
 }
 
 /**
+ * RemoteProgressEvent streams fetch, pull, or push progress to the frontend.
+ */
+export interface RemoteProgressEvent {
+    "opId": string;
+    "repoPath": string;
+
+    /**
+     * "fetch", "pull", "push"
+     */
+    "op": string;
+    "stage": string;
+    "percent": number;
+    "message": string;
+    "done": boolean;
+    "error"?: string;
+}
+
+/**
  * RepoLocation describes a Git repository on either Windows local filesystem or WSL2.
  */
 export interface RepoLocation {

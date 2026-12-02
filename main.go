@@ -19,10 +19,12 @@ var assets embed.FS
 
 func init() {
 	application.RegisterEvent[git.CloneProgressEvent]("clone:progress")
+	application.RegisterEvent[git.RemoteProgressEvent]("remote:progress")
 	application.RegisterEvent[git.CommandEvent]("git:command")
 	application.RegisterEvent[UpdateStatus]("update:status")
 	application.RegisterEvent[string]("app:open-repo")
 	application.RegisterEvent[string]("repo:changed")
+	application.RegisterEvent[bool]("app:window-focus")
 }
 
 func main() {
@@ -46,6 +48,9 @@ func main() {
 		}
 		mainWin.Show()
 		mainWin.Focus()
+		if app != nil {
+			app.Event.Emit("app:window-focus", true)
+		}
 	}
 
 	updateService.setQuitCallback(func(allow bool) {
@@ -160,6 +165,12 @@ func main() {
 			scheduleWindowSave()
 		})
 	}
+
+	mainWin.OnWindowEvent(events.Common.WindowFocus, func(_ *application.WindowEvent) {
+		if app != nil {
+			app.Event.Emit("app:window-focus", true)
+		}
+	})
 
 	mainWin.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
 		captureAndSaveWindowState()

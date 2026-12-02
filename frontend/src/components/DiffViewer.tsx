@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { FileArchive, AlertCircle, ShieldAlert, Image as ImageIcon } from "lucide-react";
 import type {
   DiffLine,
@@ -21,6 +21,14 @@ interface DiffViewerProps {
   onDisableFileMode?: () => void;
   onDisableAutoCRLF?: () => void;
   onRestoreFile?: () => void;
+  canPartialOperate?: boolean;
+  partialDisabledReason?: string;
+  partialBusy?: boolean;
+  onApplyHunkAction?: (
+    action: "stage" | "unstage" | "discard",
+    hunkIndex: number,
+    lineIndices: number[]
+  ) => void;
 }
 
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"]);
@@ -34,6 +42,8 @@ function isImagePath(p: string): boolean {
 interface SplitRow {
   left: DiffLine | null;
   right: DiffLine | null;
+  leftLineIdx?: number;
+  rightLineIdx?: number;
   leftSegs?: IntraLineSegment[];
   rightSegs?: IntraLineSegment[];
 }
@@ -44,39 +54,46 @@ function buildSplitRows(lines: DiffLine[]): SplitRow[] {
   while (i < lines.length) {
     const cur = lines[i];
     if (cur.type === "context") {
-      rows.push({ left: cur, right: cur });
+      rows.push({ left: cur, right: cur, leftLineIdx: i, rightLineIdx: i });
       i++;
       continue;
     }
     if (cur.type === "del") {
-      const dels: DiffLine[] = [];
-      const adds: DiffLine[] = [];
+      const dels: { line: DiffLine; idx: number }[] = [];
+      const adds: { line: DiffLine; idx: number }[] = [];
       while (i < lines.length && lines[i].type === "del") {
-        dels.push(lines[i]);
+        dels.push({ line: lines[i], idx: i });
         i++;
       }
       while (i < lines.length && lines[i].type === "add") {
-        adds.push(lines[i]);
+        adds.push({ line: lines[i], idx: i });
         i++;
       }
       const max = Math.max(dels.length, adds.length);
       const pairCount = Math.min(dels.length, adds.length);
       for (let k = 0; k < max; k++) {
-        const left = k < dels.length ? dels[k] : null;
-        const right = k < adds.length ? adds[k] : null;
+        const leftItem = k < dels.length ? dels[k] : null;
+        const rightItem = k < adds.length ? adds[k] : null;
         let leftSegs: IntraLineSegment[] | undefined;
         let rightSegs: IntraLineSegment[] | undefined;
-        if (k < pairCount && left && right) {
-          const intra = computeIntraLineDiff(left.content, right.content);
+        if (k < pairCount && leftItem && rightItem) {
+          const intra = computeIntraLineDiff(leftItem.line.content, rightItem.line.content);
           leftSegs = intra.oldSegments;
           rightSegs = intra.newSegments;
         }
-        rows.push({ left, right, leftSegs, rightSegs });
+        rows.push({
+          left: leftItem?.line ?? null,
+          right: rightItem?.line ?? null,
+          leftLineIdx: leftItem?.idx,
+          rightLineIdx: rightItem?.idx,
+          leftSegs,
+          rightSegs,
+        });
       }
       continue;
     }
     if (cur.type === "add") {
-      rows.push({ left: null, right: cur });
+      rows.push({ left: null, right: cur, rightLineIdx: i });
       i++;
     }
   }
@@ -143,10 +160,166 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   onDisableFileMode,
   onDisableAutoCRLF,
   onRestoreFile,
+  canPartialOperate = true,
+  partialDisabledReason,
+  partialBusy = false,
+  onApplyHunkAction,
 }) => {
   const hunks = diff?.hunks ?? [];
   const [imageDiff, setImageDiff] = useState<ImageDiffData | null>(null);
   const [imageLoading, setImageLoading] = useState(false);
+  const [selectedByHunk, setSelectedByHunk] = useState<Record<number, number[]>>({});
+  const anchorLineRef = useRef<{ hunkIndex: number; lineIdx: number } | null>(null);
+
+  useEffect(() => {
+    setSelectedByHunk({});
+    anchorLineRef.current = null;
+  }, [diff]);
+
+  const partialEnabled = Boolean(onApplyHunkAction && canPartialOperate && !partialBusy);
+
+  const toggleLineSelection = (
+    hunkIndex: number,
+    lineIdx: number | undefined,
+    shiftKey: boolean
+  ) => {
+    if (!partialEnabled || lineIdx === undefined) return;
+    const lines = hunks[hunkIndex]?.lines ?? [];
+    const targetLine = lines[lineIdx];
+    if (!targetLine || (targetLine.type !== "add" && targetLine.type !== "del")) {
+      return;
+    }
+
+    setSelectedByHunk((prev) => {
+      const curSet = new Set(prev[hunkIndex] ?? []);
+      const anchor = anchorLineRef.current;
+      if (shiftKey && anchor && anchor.hunkIndex === hunkIndex) {
+        const lo = Math.min(anchor.lineIdx, lineIdx);
+        const hi = Math.max(anchor.lineIdx, lineIdx);
+        for (let idx = lo; idx <= hi; idx++) {
+          const ln = lines[idx];
+          if (ln && (ln.type === "add" || ln.type === "del")) {
+            curSet.add(idx);
+          }
+        }
+      } else {
+        if (curSet.has(lineIdx)) {
+          curSet.delete(lineIdx);
+        } else {
+          curSet.add(lineIdx);
+        }
+        anchorLineRef.current = { hunkIndex, lineIdx };
+      }
+      const nextArr = Array.from(curSet).sort((a, b) => a - b);
+      if (nextArr.length === 0) {
+        const copy = { ...prev };
+        delete copy[hunkIndex];
+        return copy;
+      }
+      return { ...prev, [hunkIndex]: nextArr };
+    });
+  };
+
+  const clearHunkSelection = (hunkIndex: number) => {
+    setSelectedByHunk((prev) => {
+      if (!prev[hunkIndex]) return prev;
+      const copy = { ...prev };
+      delete copy[hunkIndex];
+      return copy;
+    });
+    if (anchorLineRef.current?.hunkIndex === hunkIndex) {
+      anchorLineRef.current = null;
+    }
+  };
+
+  const renderHunkActions = (hunkIndex: number) => {
+    if (!onApplyHunkAction) return null;
+    const selLines = selectedByHunk[hunkIndex] ?? [];
+    const selCount = selLines.length;
+    const disabled = !canPartialOperate || partialBusy;
+    const reason = partialDisabledReason;
+
+    return (
+      <div className="flex items-center gap-1.5 shrink-0 ml-2 select-none">
+        {selCount > 0 && (
+          <>
+            {staged ? (
+              <button
+                type="button"
+                disabled={disabled}
+                title={reason || `Unstage ${selCount} selected line(s)`}
+                onClick={() => onApplyHunkAction("unstage", hunkIndex, selLines)}
+                className="px-2 py-0.5 rounded bg-[#0284c7] hover:bg-[#0369a1] text-white text-[10px] font-sans font-medium disabled:opacity-45 cursor-pointer"
+              >
+                Unstage Selected ({selCount})
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  title={reason || `Stage ${selCount} selected line(s)`}
+                  onClick={() => onApplyHunkAction("stage", hunkIndex, selLines)}
+                  className="px-2 py-0.5 rounded bg-[#0284c7] hover:bg-[#0369a1] text-white text-[10px] font-sans font-medium disabled:opacity-45 cursor-pointer"
+                >
+                  Stage Selected ({selCount})
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  title={reason || `Discard ${selCount} selected line(s)`}
+                  onClick={() => onApplyHunkAction("discard", hunkIndex, selLines)}
+                  className="px-2 py-0.5 rounded bg-[#fef2f2] hover:bg-[#fee2e2] border border-[#fecaca] text-[#dc2626] text-[10px] font-sans font-medium disabled:opacity-45 cursor-pointer"
+                >
+                  Discard Selected ({selCount})
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => clearHunkSelection(hunkIndex)}
+              title="Clear line selection"
+              className="px-1.5 py-0.5 rounded bg-white hover:bg-[#f1f5f9] border border-[#cbd5e1] text-[#64748b] text-[10px] font-sans cursor-pointer"
+            >
+              Clear
+            </button>
+          </>
+        )}
+        {staged ? (
+          <button
+            type="button"
+            disabled={disabled}
+            title={reason || "Unstage entire hunk"}
+            onClick={() => onApplyHunkAction("unstage", hunkIndex, [])}
+            className="px-2 py-0.5 rounded bg-white hover:bg-[#f1f5f9] border border-[#cbd5e1] text-[#334155] text-[10px] font-sans font-medium disabled:opacity-45 cursor-pointer"
+          >
+            Unstage Hunk
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              disabled={disabled}
+              title={reason || "Stage entire hunk"}
+              onClick={() => onApplyHunkAction("stage", hunkIndex, [])}
+              className="px-2 py-0.5 rounded bg-[#e0f2fe] hover:bg-[#bae6fd] border border-[#bae6fd] text-[#0369a1] text-[10px] font-sans font-medium disabled:opacity-45 cursor-pointer"
+            >
+              Stage Hunk
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              title={reason || "Discard entire hunk"}
+              onClick={() => onApplyHunkAction("discard", hunkIndex, [])}
+              className="px-2 py-0.5 rounded bg-white hover:bg-[#fef2f2] border border-[#fecaca] text-[#dc2626] text-[10px] font-sans font-medium disabled:opacity-45 cursor-pointer"
+            >
+              Discard Hunk
+            </button>
+          </>
+        )}
+      </div>
+    );
+  };
 
   const isImg = Boolean(diff?.isBinary && diff?.path && isImagePath(diff.path) && repoPath);
 
@@ -396,19 +569,26 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
           {/* Left (Old) */}
           <div className="min-w-0 overflow-x-auto">
             <div className="w-max min-w-full">
-              {splitHunks.map((hunk, hi) => (
+              {splitHunks.map((hunk, hi) => {
+                const selSet = new Set(selectedByHunk[hi] ?? []);
+                return (
                 <div key={hi}>
-                  <div className="sticky top-0 z-10 min-h-[26px] py-0.5 flex items-center px-3 bg-[#f8fafc] border-y border-[#e2e8f0] text-[11px] text-[#64748b] select-text whitespace-pre">
+                  <div className="sticky top-0 z-10 min-h-[28px] py-0.5 flex items-center px-3 bg-[#f8fafc] border-y border-[#e2e8f0] text-[11px] text-[#64748b] select-text whitespace-pre">
                     {hunk.header}
                   </div>
-                  {hunk.rows.map((row, ri) => (
+                  {hunk.rows.map((row, ri) => {
+                    const leftSel = row.leftLineIdx !== undefined && selSet.has(row.leftLineIdx);
+                    const leftSelectable = partialEnabled && row.left?.type === "del";
+                    return (
                     <div
                       key={ri}
                       style={{
                         minHeight: "calc(var(--diff-font-size, 12px) + 8px)",
                       }}
                       className={`flex items-center ${
-                        row.left?.type === "del"
+                        leftSel
+                          ? "bg-[#fee2e2] text-[#7f1d1d]"
+                          : row.left?.type === "del"
                           ? "bg-[#fef2f2] text-[#7f1d1d]"
                           : row.left
                           ? "bg-white text-[#0b1c30]"
@@ -416,13 +596,21 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                       }`}
                     >
                       <span
+                        onClick={(e) => {
+                          if (leftSelectable) {
+                            toggleLineSelection(hi, row.leftLineIdx, e.shiftKey);
+                          }
+                        }}
+                        title={leftSelectable ? "点击选择行（Shift+点击范围选择）" : undefined}
                         className={`w-10 min-w-[40px] shrink-0 h-full px-1.5 text-right select-none text-[11px] border-r border-[#e2e8f0] ${
-                          row.left?.type === "del"
+                          leftSel
+                            ? "bg-[#fecaca] text-[#991b1b] font-bold border-l-2 border-l-[#0284c7]"
+                            : row.left?.type === "del"
                             ? "bg-[#fee2e2] text-[#dc2626]"
                             : row.left
                             ? "bg-[#f8fafc] text-[#94a3b8]"
                             : "bg-[#f1f5f9]"
-                        }`}
+                        } ${leftSelectable ? "cursor-pointer hover:brightness-95" : ""}`}
                       >
                         {row.left ? row.left.oldLine || "" : ""}
                       </span>
@@ -443,28 +631,38 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                         )}
                       </span>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
           {/* Right (New) */}
           <div className="min-w-0 overflow-x-auto">
             <div className="w-max min-w-full">
-              {splitHunks.map((hunk, hi) => (
+              {splitHunks.map((hunk, hi) => {
+                const selSet = new Set(selectedByHunk[hi] ?? []);
+                return (
                 <div key={hi}>
-                  <div className="sticky top-0 z-10 min-h-[26px] py-0.5 flex items-center px-3 bg-[#f8fafc] border-y border-[#e2e8f0] text-[11px] text-[#64748b] select-text whitespace-pre">
-                    {hunk.header}
+                  <div className="sticky top-0 z-10 min-h-[28px] py-0.5 flex items-center justify-between px-3 bg-[#f8fafc] border-y border-[#e2e8f0] text-[11px] text-[#64748b] select-text whitespace-pre">
+                    <span>{hunk.header}</span>
+                    {renderHunkActions(hi)}
                   </div>
-                  {hunk.rows.map((row, ri) => (
+                  {hunk.rows.map((row, ri) => {
+                    const rightSel = row.rightLineIdx !== undefined && selSet.has(row.rightLineIdx);
+                    const rightSelectable = partialEnabled && row.right?.type === "add";
+                    return (
                     <div
                       key={ri}
                       style={{
                         minHeight: "calc(var(--diff-font-size, 12px) + 8px)",
                       }}
                       className={`flex items-center ${
-                        row.right?.type === "add"
+                        rightSel
+                          ? "bg-[#dcfce7] text-[#14532d]"
+                          : row.right?.type === "add"
                           ? "bg-[#f0fdf4] text-[#14532d]"
                           : row.right
                           ? "bg-white text-[#0b1c30]"
@@ -472,13 +670,21 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                       }`}
                     >
                       <span
+                        onClick={(e) => {
+                          if (rightSelectable) {
+                            toggleLineSelection(hi, row.rightLineIdx, e.shiftKey);
+                          }
+                        }}
+                        title={rightSelectable ? "点击选择行（Shift+点击范围选择）" : undefined}
                         className={`w-10 min-w-[40px] shrink-0 h-full px-1.5 text-right select-none text-[11px] border-r border-[#e2e8f0] ${
-                          row.right?.type === "add"
+                          rightSel
+                            ? "bg-[#bbf7d0] text-[#15803d] font-bold border-l-2 border-l-[#0284c7]"
+                            : row.right?.type === "add"
                             ? "bg-[#dcfce7] text-[#16a34a]"
                             : row.right
                             ? "bg-[#f8fafc] text-[#94a3b8]"
                             : "bg-[#f1f5f9]"
-                        }`}
+                        } ${rightSelectable ? "cursor-pointer hover:brightness-95" : ""}`}
                       >
                         {row.right ? row.right.newLine || "" : ""}
                       </span>
@@ -499,9 +705,11 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                         )}
                       </span>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
@@ -512,21 +720,36 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   return (
     <div className="flex-1 min-w-0 min-h-0 overflow-auto bg-white font-mono diff-code-font">
       <div className="w-max min-w-full">
-        {hunks.map((hunk, hi) => (
+        {hunks.map((hunk, hi) => {
+          const selSet = new Set(selectedByHunk[hi] ?? []);
+          return (
           <div key={hi}>
-            <div className="sticky top-0 z-10 px-3 py-1 bg-[#f8fafc] border-y border-[#e2e8f0] text-[11px] text-[#64748b] select-text">
-              {hunk.header}
+            <div className="sticky top-0 z-10 min-h-[28px] px-3 py-1 bg-[#f8fafc] border-y border-[#e2e8f0] text-[11px] text-[#64748b] flex items-center justify-between gap-2">
+              <span className="select-text whitespace-pre">{hunk.header}</span>
+              {renderHunkActions(hi)}
             </div>
             <table className="w-full border-collapse">
               <tbody>
                 {(hunk.lines ?? []).map((line, li) => {
                   const isAdd = line.type === "add";
                   const isDel = line.type === "del";
+                  const isChanged = isAdd || isDel;
+                  const isSelected = selSet.has(li);
+                  const selectable = partialEnabled && isChanged;
+                  const handleGutterClick = (e: React.MouseEvent) => {
+                    if (selectable) {
+                      toggleLineSelection(hi, li, e.shiftKey);
+                    }
+                  };
                   return (
                     <tr
                       key={li}
                       className={
-                        isAdd
+                        isSelected
+                          ? isAdd
+                            ? "bg-[#dcfce7] text-[#14532d]"
+                            : "bg-[#fee2e2] text-[#7f1d1d]"
+                          : isAdd
                           ? "bg-[#f0fdf4] text-[#14532d]"
                           : isDel
                           ? "bg-[#fef2f2] text-[#7f1d1d]"
@@ -534,37 +757,53 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                       }
                     >
                       <td
+                        onClick={handleGutterClick}
+                        title={selectable ? "点击选择行（Shift+点击范围选择）" : undefined}
                         className={`w-10 min-w-[40px] px-1.5 text-right select-none text-[11px] border-r border-[#e2e8f0] ${
-                          isAdd
+                          isSelected
+                            ? isAdd
+                              ? "bg-[#bbf7d0] text-[#15803d] font-bold border-l-2 border-l-[#0284c7]"
+                              : "bg-[#fecaca] text-[#991b1b] font-bold border-l-2 border-l-[#0284c7]"
+                            : isAdd
                             ? "bg-[#dcfce7] text-[#16a34a]"
                             : isDel
                             ? "bg-[#fee2e2] text-[#dc2626]"
                             : "bg-[#f8fafc] text-[#94a3b8]"
-                        }`}
+                        } ${selectable ? "cursor-pointer hover:brightness-95" : ""}`}
                       >
                         {line.oldLine > 0 ? line.oldLine : ""}
                       </td>
                       <td
+                        onClick={handleGutterClick}
+                        title={selectable ? "点击选择行（Shift+点击范围选择）" : undefined}
                         className={`w-10 min-w-[40px] px-1.5 text-right select-none text-[11px] border-r border-[#e2e8f0] ${
-                          isAdd
+                          isSelected
+                            ? isAdd
+                              ? "bg-[#bbf7d0] text-[#15803d] font-bold"
+                              : "bg-[#fecaca] text-[#991b1b] font-bold"
+                            : isAdd
                             ? "bg-[#dcfce7] text-[#16a34a]"
                             : isDel
                             ? "bg-[#fee2e2] text-[#dc2626]"
                             : "bg-[#f8fafc] text-[#94a3b8]"
-                        }`}
+                        } ${selectable ? "cursor-pointer hover:brightness-95" : ""}`}
                       >
                         {line.newLine > 0 ? line.newLine : ""}
                       </td>
                       <td
+                        onClick={handleGutterClick}
+                        title={selectable ? "点击选择行（Shift+点击范围选择）" : undefined}
                         className={`w-5 min-w-[20px] text-center select-none font-bold ${
-                          isAdd
+                          isSelected
+                            ? "bg-[#e0f2fe] text-[#0284c7]"
+                            : isAdd
                             ? "text-[#16a34a]"
                             : isDel
                             ? "text-[#dc2626]"
                             : "text-[#cbd5e1]"
-                        }`}
+                        } ${selectable ? "cursor-pointer" : ""}`}
                       >
-                        {isAdd ? "+" : isDel ? "-" : " "}
+                        {isSelected ? "✓" : isAdd ? "+" : isDel ? "-" : " "}
                       </td>
                       <td className="pr-6 whitespace-pre select-text">
                         {renderLineContent(
@@ -579,7 +818,8 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
               </tbody>
             </table>
           </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

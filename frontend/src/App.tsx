@@ -35,6 +35,7 @@ import type {
   CommitItem,
   FileStatus,
   RemoteInfo,
+  RemoteProgressEvent,
   RepoLocation,
   RepoStatus,
   StashItem,
@@ -230,6 +231,15 @@ export function App() {
 
   // Remote loading states
   const [remoteBusy, setRemoteBusy] = useState<"fetch" | "pull" | "push" | null>(null);
+  const [remoteProgress, setRemoteProgress] = useState<{
+    opId: string;
+    op: "fetch" | "pull" | "push";
+    stage: string;
+    percent: number;
+    message: string;
+    cancelling?: boolean;
+  } | null>(null);
+  const activeRemoteOpIdRef = React.useRef<string | null>(null);
   const [pushMenuOpen, setPushMenuOpen] = useState(false);
   const [forcePushConfirmOpen, setForcePushConfirmOpen] = useState(false);
   const pushMenuRef = React.useRef<HTMLDivElement | null>(null);
@@ -396,6 +406,12 @@ export function App() {
   const activeRepo = tabs.find((t) => t.path === activePath) ?? null;
 
   const refreshSeqRef = React.useRef(0);
+  const repoRefSigRef = React.useRef<Record<string, string>>({});
+  const remoteBusyRef = React.useRef<"fetch" | "pull" | "push" | null>(null);
+  const lastFocusRefreshRef = React.useRef<number>(0);
+  useEffect(() => {
+    remoteBusyRef.current = remoteBusy;
+  }, [remoteBusy]);
   const repoCacheRef = React.useRef<
     Record<
       string,
@@ -450,18 +466,35 @@ export function App() {
   );
 
   const refreshRepo = useCallback(
-    async (repoPath?: string, opts?: { skipHistoryBump?: boolean }) => {
+    async (
+      repoPath?: string,
+      opts?: { skipHistoryBump?: boolean; silent?: boolean }
+    ) => {
       const target = repoPath ?? activePath;
       if (!target) return;
       const seq = ++refreshSeqRef.current;
-      setRefreshing(true);
+      if (!opts?.silent) {
+        setRefreshing(true);
+      }
       let firstError: unknown = null;
+      const snap: {
+        status: RepoStatus | null;
+        branches: BranchInfo[];
+        tags: TagInfo[];
+        stashes: StashItem[];
+      } = {
+        status: null,
+        branches: [],
+        tags: [],
+        stashes: [],
+      };
 
       const tasks = [
         GitService.ListBranches(target)
           .then((br) => {
             if (seq !== refreshSeqRef.current) return;
             const nextBranches = br ?? [];
+            snap.branches = nextBranches;
             setBranches(nextBranches);
             updateRepoCache(target, { branches: nextBranches });
             setLastBranchRefState((prev) =>
@@ -497,6 +530,7 @@ export function App() {
         GitService.GetStatus(target, appSettingsRef.current.ignoreWhitespace)
           .then((st) => {
             if (seq !== refreshSeqRef.current) return;
+            snap.status = st;
             setStatus(st);
             updateRepoCache(target, { status: st });
           })
@@ -508,6 +542,7 @@ export function App() {
           .then((tg) => {
             if (seq !== refreshSeqRef.current) return;
             const nextTags = tg ?? [];
+            snap.tags = nextTags;
             setTags(nextTags);
             updateRepoCache(target, { tags: nextTags });
             setHistoryBranchState((prev) =>
@@ -526,6 +561,7 @@ export function App() {
           .then((sh) => {
             if (seq !== refreshSeqRef.current) return;
             const nextStashes = sh ?? [];
+            snap.stashes = nextStashes;
             setStashes(nextStashes);
             updateRepoCache(target, { stashes: nextStashes });
             setHistoryBranchState((prev) =>
@@ -585,10 +621,26 @@ export function App() {
 
       await Promise.allSettled(tasks);
       if (seq !== refreshSeqRef.current) return;
+      const nextSig = [
+        snap.status?.headSha ?? "",
+        snap.status?.branch ?? "",
+        snap.status?.ahead ?? 0,
+        snap.status?.behind ?? 0,
+        snap.branches.map((b) => `${b.fullName}:${b.lastSha}`).join(","),
+        snap.tags.map((t) => `${t.name}:${t.hash}`).join(","),
+        snap.stashes.map((s) => s.ref).join(","),
+      ].join("|");
+      const prevSig = repoRefSigRef.current[target];
+      repoRefSigRef.current[target] = nextSig;
+
       if (firstError !== null) {
-        notify("error", `Refresh failed: ${firstError}`);
+        if (!opts?.silent) {
+          notify("error", `Refresh failed: ${firstError}`);
+        }
       } else if (!opts?.skipHistoryBump) {
-        setHistoryRefreshKey((k) => k + 1);
+        if (!opts?.silent || prevSig === undefined || prevSig !== nextSig) {
+          setHistoryRefreshKey((k) => k + 1);
+        }
         const curTab = tabs.find((t) => t.path === target);
         if (curTab?.commonDir) {
           for (const t of tabs) {
@@ -598,7 +650,9 @@ export function App() {
           }
         }
       }
-      setRefreshing(false);
+      if (!opts?.silent) {
+        setRefreshing(false);
+      }
     },
     [activePath, notify, tabs, updateRepoCache]
   );
@@ -681,6 +735,21 @@ export function App() {
         .catch(() => {});
     });
 
+    const offRemoteProgress = Events.On("remote:progress", (ev: any) => {
+      const payload = (ev?.data ?? ev) as RemoteProgressEvent;
+      if (!payload || !payload.opId) return;
+      if (payload.opId !== activeRemoteOpIdRef.current) return;
+      if (payload.done) return;
+      setRemoteProgress((prev) => ({
+        opId: payload.opId,
+        op: (payload.op as "fetch" | "pull" | "push") || prev?.op || "fetch",
+        stage: payload.stage || prev?.stage || "Running",
+        percent: payload.percent > 0 ? payload.percent : prev?.percent ?? 0,
+        message: payload.message || prev?.message || "",
+        cancelling: prev?.cancelling,
+      }));
+    });
+
     let updateTimer = 0;
     GitService.GetAppSettings()
       .then((loaded) => {
@@ -709,6 +778,7 @@ export function App() {
       offUpdate();
       offCommand();
       offOpenRepo();
+      offRemoteProgress();
       tabDragCleanupRef.current?.();
       if (updateTimer) window.clearTimeout(updateTimer);
     };
@@ -791,20 +861,45 @@ export function App() {
     };
   }, [repoSwitcherOpen, tabCtxMenu, cmdHistoryOpen]);
 
-  // Auto-refresh on window focus
+  // Auto-refresh on window focus / visibility restore (debounced silent refresh for WSL2 & large repos)
   useEffect(() => {
-    const onFocus = () => {
-      if (activePath && appSettingsRef.current.autoRefreshOnFocus) {
-        refreshRepo(activePath);
+    let focusTimer = 0;
+    const scheduleFocusRefresh = () => {
+      if (!activePath || !appSettingsRef.current.autoRefreshOnFocus) return;
+      if (remoteBusyRef.current) return;
+      const now = Date.now();
+      if (now - lastFocusRefreshRef.current < 1500) return;
+      if (focusTimer) window.clearTimeout(focusTimer);
+      focusTimer = window.setTimeout(() => {
+        focusTimer = 0;
+        if (!activePath || !appSettingsRef.current.autoRefreshOnFocus || remoteBusyRef.current) {
+          return;
+        }
+        lastFocusRefreshRef.current = Date.now();
+        refreshRepo(activePath, { silent: true });
+      }, 350);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        scheduleFocusRefresh();
       }
     };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    const offWindowFocus = Events.On("app:window-focus", () => {
+      scheduleFocusRefresh();
+    });
+    window.addEventListener("focus", scheduleFocusRefresh);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      if (focusTimer) window.clearTimeout(focusTimer);
+      offWindowFocus();
+      window.removeEventListener("focus", scheduleFocusRefresh);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [activePath, refreshRepo]);
 
   // Auto-watch active local repo via fsnotify
   useRepoAutoWatch(activePath, (changedPath) => {
-    refreshRepo(changedPath);
+    refreshRepo(changedPath, { silent: true });
   });
 
   // Close push dropdown on outside click
@@ -994,6 +1089,22 @@ export function App() {
   };
 
   // --- Remote Actions ---
+  const createRemoteOpId = (op: "fetch" | "pull" | "push") =>
+    `${op}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const handleCancelRemoteOp = async () => {
+    const opId = activeRemoteOpIdRef.current;
+    if (!opId) return;
+    setRemoteProgress((prev) =>
+      prev && prev.opId === opId ? { ...prev, cancelling: true, stage: "Cancelling..." } : prev
+    );
+    try {
+      await GitService.CancelRemoteOp(opId);
+    } catch {
+      // ignore cancel errors if op just finished
+    }
+  };
+
   const executePush = async (
     repoPath: string,
     opts?: {
@@ -1004,16 +1115,23 @@ export function App() {
     }
   ) => {
     if (!repoPath || remoteBusy) return;
+    const opId = createRemoteOpId("push");
+    activeRemoteOpIdRef.current = opId;
     setRemoteBusy("push");
+    setRemoteProgress({
+      opId,
+      op: "push",
+      stage: "Connecting",
+      percent: 0,
+      message: "Pushing to remote...",
+    });
     try {
-      const res =
-        opts?.forceWithLease || opts?.setUpstream
-          ? await GitService.PushWithOptions(
-              repoPath,
-              Boolean(opts.forceWithLease),
-              Boolean(opts.setUpstream)
-            )
-          : await GitService.Push(repoPath);
+      const res = await GitService.PushWithProgress(
+        opId,
+        repoPath,
+        Boolean(opts?.forceWithLease),
+        Boolean(opts?.setUpstream)
+      );
       if (res.success) {
         if (opts?.fromCommit) {
           notify(
@@ -1025,6 +1143,13 @@ export function App() {
         } else {
           notify("success", res.message);
         }
+      } else if (res.errorCode === "CANCELLED") {
+        notify(
+          "info",
+          opts?.fromCommit
+            ? "Commit succeeded locally. Push was cancelled."
+            : "Push cancelled"
+        );
       } else if (
         res.errorCode === "HTTPS_REMOTE" &&
         (await promptHttpsRemoteIfNeeded(
@@ -1075,6 +1200,10 @@ export function App() {
       });
       await refreshRepo(repoPath);
     } finally {
+      if (activeRemoteOpIdRef.current === opId) {
+        activeRemoteOpIdRef.current = null;
+      }
+      setRemoteProgress(null);
       setRemoteBusy(null);
     }
   };
@@ -1085,15 +1214,26 @@ export function App() {
       await executePush(activeRepo.path);
       return;
     }
+    const opId = createRemoteOpId(op);
+    activeRemoteOpIdRef.current = opId;
     setRemoteBusy(op);
+    setRemoteProgress({
+      opId,
+      op,
+      stage: "Connecting",
+      percent: 0,
+      message: op === "fetch" ? "Fetching from remote..." : "Pulling from remote...",
+    });
     try {
       const res =
         op === "fetch"
-          ? await GitService.Fetch(activeRepo.path)
-          : await GitService.Pull(activeRepo.path);
+          ? await GitService.FetchWithProgress(opId, activeRepo.path)
+          : await GitService.PullWithProgress(opId, activeRepo.path);
 
       if (res.success) {
         notify("success", res.message);
+      } else if (res.errorCode === "CANCELLED") {
+        notify("info", op === "fetch" ? "Fetch cancelled" : "Pull cancelled");
       } else if (res.errorCode === "CONFLICT") {
         notify("error", "Pull resulted in merge conflicts! Resolve them in Conflict Resolver.");
         setView("conflicts");
@@ -1138,6 +1278,10 @@ export function App() {
         notify("error", String(err));
       }
     } finally {
+      if (activeRemoteOpIdRef.current === opId) {
+        activeRemoteOpIdRef.current = null;
+      }
+      setRemoteProgress(null);
       setRemoteBusy(null);
     }
   };
@@ -2534,6 +2678,41 @@ export function App() {
             <FolderOpen className="w-3.5 h-3.5 text-[#475569]" />
             Explorer
           </button>
+
+          {remoteProgress && (
+            <div
+              title={remoteProgress.message}
+              className="ml-1 flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#f0f9ff] border border-[#bae6fd] text-[11px] text-[#0369a1] max-w-[300px]"
+            >
+              <RefreshCw className="w-3 h-3 animate-spin shrink-0 text-[#0284c7]" />
+              <span className="font-semibold uppercase text-[10px] shrink-0">
+                {remoteProgress.op}
+              </span>
+              <span className="truncate font-mono text-[11px]">
+                {remoteProgress.stage}
+                {remoteProgress.percent > 0 && !remoteProgress.cancelling
+                  ? ` ${remoteProgress.percent}%`
+                  : ""}
+              </span>
+              {remoteProgress.percent > 0 && !remoteProgress.cancelling && (
+                <div className="w-12 h-1.5 bg-[#dbeafe] rounded-full overflow-hidden shrink-0">
+                  <div
+                    className="h-full bg-[#0284c7] transition-all duration-150"
+                    style={{ width: `${Math.min(100, remoteProgress.percent)}%` }}
+                  />
+                </div>
+              )}
+              <button
+                type="button"
+                disabled={remoteProgress.cancelling}
+                onClick={handleCancelRemoteOp}
+                title="取消当前远程操作"
+                className="ml-0.5 px-1.5 py-0.5 rounded bg-white/90 hover:bg-[#fee2e2] border border-[#cbd5e1] hover:border-[#fca5a5] text-[10px] font-medium text-[#dc2626] disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                {remoteProgress.cancelling ? "取消中" : "取消"}
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Right Upstream, Repo Type & Git Config */}

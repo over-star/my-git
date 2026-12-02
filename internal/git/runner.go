@@ -1,10 +1,12 @@
 package git
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -189,6 +191,71 @@ func RunGitWithStdin(ctx context.Context, loc RepoLocation, stdinData string, ar
 	return runGitWithDir(ctx, loc, false, stdinData, false, args...)
 }
 
+// RunGitWithStdinOp executes a mutating git command with stdin content and notifies any CommandObserver.
+func RunGitWithStdinOp(ctx context.Context, loc RepoLocation, stdinData string, args ...string) (string, string, error) {
+	return runGitWithDir(ctx, loc, false, stdinData, true, args...)
+}
+
+// RunGitOpWithProgress executes a mutating git command and streams stderr progress lines as they arrive.
+func RunGitOpWithProgress(ctx context.Context, loc RepoLocation, onLine func(string), args ...string) (string, string, error) {
+	obs, cmdID, cmdStr, startedAt := emitCommandStart(ctx, loc.Path, args)
+	cmd := buildGitCmd(ctx, loc, false, "", args...)
+	cmd.WaitDelay = 2 * time.Second
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		emitCommandEnd(obs, cmdID, loc.Path, cmdStr, startedAt, "", err.Error(), err)
+		return "", "", err
+	}
+
+	if err := cmd.Start(); err != nil {
+		emitCommandEnd(obs, cmdID, loc.Path, cmdStr, startedAt, "", err.Error(), err)
+		return "", "", err
+	}
+
+	readProgressStream(stderrPipe, &stderrBuf, onLine)
+
+	err = cmd.Wait()
+	emitCommandEnd(obs, cmdID, loc.Path, cmdStr, startedAt, stdoutBuf.String(), stderrBuf.String(), err)
+	return stdoutBuf.String(), stderrBuf.String(), err
+}
+
+func readProgressStream(r io.Reader, rawBuf *bytes.Buffer, onLine func(string)) {
+	reader := bufio.NewReader(r)
+	var tokenBuf strings.Builder
+	flush := func() {
+		line := strings.TrimSpace(tokenBuf.String())
+		tokenBuf.Reset()
+		if line != "" && onLine != nil {
+			onLine(line)
+		}
+	}
+	buf := make([]byte, 1024)
+	for {
+		n, rerr := reader.Read(buf)
+		if n > 0 {
+			if rawBuf != nil {
+				rawBuf.Write(buf[:n])
+			}
+			for _, b := range buf[:n] {
+				if b == '\r' || b == '\n' {
+					flush()
+				} else {
+					tokenBuf.WriteByte(b)
+				}
+			}
+		}
+		if rerr != nil {
+			if tokenBuf.Len() > 0 {
+				flush()
+			}
+			break
+		}
+	}
+}
+
 // RunGitInDir executes git without requiring the repo directory to exist yet (used for clone).
 func RunGitInDir(ctx context.Context, loc RepoLocation, args ...string) (string, string, error) {
 	return runGitWithDir(ctx, loc, true, "", false, args...)
@@ -199,14 +266,7 @@ func RunGitInDirOp(ctx context.Context, loc RepoLocation, args ...string) (strin
 	return runGitWithDir(ctx, loc, true, "", true, args...)
 }
 
-func runGitWithDir(ctx context.Context, loc RepoLocation, skipCD bool, stdinData string, emit bool, args ...string) (string, string, error) {
-	var obs CommandObserver
-	var cmdID, cmdStr string
-	var startedAt time.Time
-	if emit {
-		obs, cmdID, cmdStr, startedAt = emitCommandStart(ctx, loc.Path, args)
-	}
-
+func buildGitCmd(ctx context.Context, loc RepoLocation, skipCD bool, stdinData string, args ...string) *exec.Cmd {
 	fullArgs := append([]string{"-c", "core.quotepath=false"}, args...)
 	sshCmd := ""
 	if isRemoteGitOp(args) {
@@ -251,6 +311,18 @@ func runGitWithDir(ctx context.Context, loc RepoLocation, skipCD bool, stdinData
 	if stdinData != "" {
 		cmd.Stdin = strings.NewReader(stdinData)
 	}
+	return cmd
+}
+
+func runGitWithDir(ctx context.Context, loc RepoLocation, skipCD bool, stdinData string, emit bool, args ...string) (string, string, error) {
+	var obs CommandObserver
+	var cmdID, cmdStr string
+	var startedAt time.Time
+	if emit {
+		obs, cmdID, cmdStr, startedAt = emitCommandStart(ctx, loc.Path, args)
+	}
+
+	cmd := buildGitCmd(ctx, loc, skipCD, stdinData, args...)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf

@@ -27,6 +27,7 @@ export type {
     RecentRepo,
     RefBadge,
     RemoteInfo,
+    RemoteProgressEvent,
     RepoLocation,
     RepoStatus,
     SSHKeyInfo,
