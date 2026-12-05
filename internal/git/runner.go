@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf16"
@@ -201,6 +202,7 @@ func RunGitOpWithProgress(ctx context.Context, loc RepoLocation, onLine func(str
 	obs, cmdID, cmdStr, startedAt := emitCommandStart(ctx, loc.Path, args)
 	cmd := buildGitCmd(ctx, loc, false, "", args...)
 	cmd.WaitDelay = 2 * time.Second
+	attachKillTree(cmd)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
@@ -286,10 +288,10 @@ func buildGitCmd(ctx context.Context, loc RepoLocation, skipCD bool, stdinData s
 			"LC_ALL=C.UTF-8",
 			"GIT_TERMINAL_PROMPT=0",
 		)
-		wslEnv := "LC_ALL/u:GIT_TERMINAL_PROMPT/u"
+		wslEnv := mergeWSLEnv(os.Getenv("WSLENV"), "LC_ALL/u", "GIT_TERMINAL_PROMPT/u")
 		if sshCmd != "" {
 			env = append(env, "GIT_SSH_COMMAND="+sshCmd)
-			wslEnv += ":GIT_SSH_COMMAND/u"
+			wslEnv = mergeWSLEnv(wslEnv, "GIT_SSH_COMMAND/u")
 		}
 		env = append(env, "WSLENV="+wslEnv)
 		cmd.Env = env
@@ -352,72 +354,118 @@ func isRemoteGitOp(args []string) bool {
 
 const defaultSSHOptions = "-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15"
 
+var (
+	winSSHOnce sync.Once
+	winSSHPath string
+)
+
+func resolveWinSSHExe() string {
+	winSSHOnce.Do(func() {
+		if p, err := exec.LookPath("ssh.exe"); err == nil {
+			winSSHPath = `"` + strings.ReplaceAll(p, `\`, `/`) + `" ` + defaultSSHOptions
+		}
+	})
+	return winSSHPath
+}
+
+func mergeWSLEnv(existing string, entries ...string) string {
+	seen := make(map[string]bool)
+	var parts []string
+	for _, item := range strings.Split(existing, ":") {
+		t := strings.TrimSpace(item)
+		if t != "" && !seen[t] {
+			seen[t] = true
+			parts = append(parts, t)
+		}
+	}
+	for _, item := range entries {
+		t := strings.TrimSpace(item)
+		if t != "" && !seen[t] {
+			seen[t] = true
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, ":")
+}
+
 // resolveDefaultSSHCommand returns a non-interactive SSH command using default SSH keys
 // if the user hasn't explicitly configured GIT_SSH_COMMAND or core.sshCommand.
 func resolveDefaultSSHCommand(ctx context.Context, loc RepoLocation, skipCD bool) string {
 	if strings.TrimSpace(os.Getenv("GIT_SSH_COMMAND")) != "" {
 		return ""
 	}
-	// Check if core.sshCommand is already configured in git config
+
+	if loc.IsWSL {
+		// Probe core.sshCommand, WSL ~/.ssh keys / ssh-agent, and Windows OpenSSH in a single wsl.exe call.
+		winSSH := "/mnt/c/Windows/System32/OpenSSH/ssh.exe"
+		script := `if git config --get core.sshCommand >/dev/null 2>&1; then
+  printf 'CONFIGURED'
+  exit 0
+fi
+if [ -n "$SSH_AUTH_SOCK" ] && ssh-add -l >/dev/null 2>&1; then
+  printf 'WSL_SSH'
+  exit 0
+fi
+for f in "$HOME/.ssh/"*; do
+  [ -f "$f" ] || continue
+  b=$(basename "$f")
+  case "$b" in *.pub|known_hosts*|config|authorized_keys|environment) continue ;; esac
+  printf 'WSL_SSH'
+  exit 0
+done
+if [ -f "$HOME/.ssh/config" ]; then
+  printf 'WSL_SSH'
+  exit 0
+fi
+if [ -x "` + winSSH + `" ]; then
+  printf 'WIN_SSH'
+  exit 0
+fi
+printf 'WSL_SSH'
+`
+		args := []string{"-d", loc.Distro}
+		if !skipCD && loc.LinuxPath != "" {
+			args = append(args, "--cd", loc.LinuxPath)
+		}
+		args = append(args, "-e", "sh", "-s")
+		cmd := exec.CommandContext(ctx, "wsl.exe", args...)
+		cmd.Stdin = strings.NewReader(script)
+		hideWindow(cmd)
+		out, err := cmd.Output()
+		if err != nil {
+			return "ssh " + defaultSSHOptions
+		}
+		switch strings.TrimSpace(string(out)) {
+		case "CONFIGURED":
+			return ""
+		case "WIN_SSH":
+			return winSSH + " " + defaultSSHOptions
+		default:
+			return "ssh " + defaultSSHOptions
+		}
+	}
+
+	// Check if core.sshCommand is already configured in local/global git config
 	if hasConfiguredSSHCommand(ctx, loc, skipCD) {
 		return ""
 	}
 
-	if loc.IsWSL {
-		// If WSL2 ~/.ssh has any private key or config, use native WSL ssh with accept-new
-		if wslHasSSHKeys(ctx, loc.Distro) {
-			return "ssh " + defaultSSHOptions
-		}
-		// Otherwise fall back to Windows OpenSSH so WSL2 repos can use Windows default ~/.ssh keys
-		winSSH := "/mnt/c/Windows/System32/OpenSSH/ssh.exe"
-		chk := exec.CommandContext(ctx, "wsl.exe", "-d", loc.Distro, "-e", "test", "-x", winSSH)
-		hideWindow(chk)
-		if chk.Run() == nil {
-			return winSSH + " " + defaultSSHOptions
-		}
-		return "ssh " + defaultSSHOptions
-	}
-
 	if runtime.GOOS == "windows" {
-		if p, err := exec.LookPath("ssh.exe"); err == nil {
-			return `"` + strings.ReplaceAll(p, `\`, `/`) + `" ` + defaultSSHOptions
+		if p := resolveWinSSHExe(); p != "" {
+			return p
 		}
 	}
 	return "ssh " + defaultSSHOptions
 }
 
 func hasConfiguredSSHCommand(ctx context.Context, loc RepoLocation, skipCD bool) bool {
-	var cmd *exec.Cmd
-	if loc.IsWSL {
-		args := []string{"-d", loc.Distro}
-		if !skipCD && loc.LinuxPath != "" {
-			args = append(args, "--cd", loc.LinuxPath)
-		}
-		args = append(args, "-e", "git", "config", "--get", "core.sshCommand")
-		cmd = exec.CommandContext(ctx, "wsl.exe", args...)
-	} else {
-		cmd = exec.CommandContext(ctx, "git", "config", "--get", "core.sshCommand")
-		if !skipCD && loc.Path != "" {
-			cmd.Dir = loc.Path
-		}
+	cmd := exec.CommandContext(ctx, "git", "config", "--get", "core.sshCommand")
+	if !skipCD && loc.Path != "" {
+		cmd.Dir = loc.Path
 	}
 	hideWindow(cmd)
 	out, err := cmd.Output()
 	return err == nil && strings.TrimSpace(string(out)) != ""
-}
-
-func wslHasSSHKeys(ctx context.Context, distro string) bool {
-	script := `for f in "$HOME/.ssh/id_"* "$HOME/.ssh/config"; do
-  [ -f "$f" ] || continue
-  case "$f" in *.pub) continue ;; esac
-  exit 0
-done
-exit 1
-`
-	cmd := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "-e", "sh", "-s")
-	cmd.Stdin = strings.NewReader(script)
-	hideWindow(cmd)
-	return cmd.Run() == nil
 }
 
 // ValidateGitRepo checks if the given path is a valid Git repository and returns enriched RepoLocation.

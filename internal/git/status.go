@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -394,15 +395,40 @@ func StageFile(ctx context.Context, loc RepoLocation, relPath string) error {
 	return StageFiles(ctx, loc, []string{relPath})
 }
 
-// StageFiles stages multiple files in a single git command.
+// chunkPaths splits relPaths into batches whose combined argument length stays well under
+// Windows' 32KB CreateProcess command-line limit.
+func chunkPaths(relPaths []string) [][]string {
+	const maxChunkBytes = 16 * 1024
+	const maxChunkCount = 200
+	var chunks [][]string
+	var cur []string
+	curBytes := 0
+	for _, p := range relPaths {
+		if len(cur) > 0 && (len(cur) >= maxChunkCount || curBytes+len(p)+3 > maxChunkBytes) {
+			chunks = append(chunks, cur)
+			cur = nil
+			curBytes = 0
+		}
+		cur = append(cur, p)
+		curBytes += len(p) + 3
+	}
+	if len(cur) > 0 {
+		chunks = append(chunks, cur)
+	}
+	return chunks
+}
+
+// StageFiles stages multiple files, batching across git invocations if needed.
 func StageFiles(ctx context.Context, loc RepoLocation, relPaths []string) error {
 	if len(relPaths) == 0 {
 		return nil
 	}
-	args := append([]string{"add", "--"}, relPaths...)
-	_, stderr, err := RunGitOp(ctx, loc, args...)
-	if err != nil {
-		return fmt.Errorf("stage failed: %s (%w)", strings.TrimSpace(stderr), err)
+	for _, batch := range chunkPaths(relPaths) {
+		args := append([]string{"add", "--"}, batch...)
+		_, stderr, err := RunGitOp(ctx, loc, args...)
+		if err != nil {
+			return fmt.Errorf("stage failed: %s (%w)", strings.TrimSpace(stderr), err)
+		}
 	}
 	return nil
 }
@@ -412,21 +438,23 @@ func UnstageFile(ctx context.Context, loc RepoLocation, relPath string) error {
 	return UnstageFiles(ctx, loc, []string{relPath})
 }
 
-// UnstageFiles unstages multiple files in a single git command.
+// UnstageFiles unstages multiple files, batching across git invocations if needed.
 func UnstageFiles(ctx context.Context, loc RepoLocation, relPaths []string) error {
 	if len(relPaths) == 0 {
 		return nil
 	}
 	_, _, headErr := RunGit(ctx, loc, "rev-parse", "--verify", "HEAD")
-	var args []string
-	if headErr != nil {
-		args = append([]string{"rm", "--cached", "-r", "--"}, relPaths...)
-	} else {
-		args = append([]string{"reset", "HEAD", "--"}, relPaths...)
-	}
-	_, stderr, err := RunGitOp(ctx, loc, args...)
-	if err != nil {
-		return fmt.Errorf("unstage failed: %s (%w)", strings.TrimSpace(stderr), err)
+	for _, batch := range chunkPaths(relPaths) {
+		var args []string
+		if headErr != nil {
+			args = append([]string{"rm", "--cached", "-r", "--"}, batch...)
+		} else {
+			args = append([]string{"reset", "HEAD", "--"}, batch...)
+		}
+		_, stderr, err := RunGitOp(ctx, loc, args...)
+		if err != nil {
+			return fmt.Errorf("unstage failed: %s (%w)", strings.TrimSpace(stderr), err)
+		}
 	}
 	return nil
 }
@@ -466,21 +494,34 @@ func DiscardFile(ctx context.Context, loc RepoLocation, relPath string, isUntrac
 
 // DiscardFiles discards multiple tracked modifications and/or removes untracked files.
 func DiscardFiles(ctx context.Context, loc RepoLocation, tracked []string, untracked []string) error {
-	if len(untracked) > 0 {
-		args := append([]string{"clean", "-f", "-d", "--"}, untracked...)
+	for _, batch := range chunkPaths(untracked) {
+		args := append([]string{"clean", "-f", "-d", "--"}, batch...)
 		_, stderr, err := RunGitOp(ctx, loc, args...)
 		if err != nil {
 			return fmt.Errorf("failed to remove untracked files: %s (%w)", strings.TrimSpace(stderr), err)
 		}
 	}
-	if len(tracked) > 0 {
-		args := append([]string{"checkout", "--"}, tracked...)
+	for _, batch := range chunkPaths(tracked) {
+		args := append([]string{"checkout", "--"}, batch...)
 		_, stderr, err := RunGitOp(ctx, loc, args...)
 		if err != nil {
 			return fmt.Errorf("discard failed: %s (%w)", strings.TrimSpace(stderr), err)
 		}
 	}
 	return nil
+}
+
+const maxRawDiffBytes = 1024 * 1024 // 1 MB cap for tracked diff parsing to keep WebView responsive
+
+func truncateRawDiff(raw string) (string, bool) {
+	if len(raw) <= maxRawDiffBytes {
+		return raw, false
+	}
+	cut := raw[:maxRawDiffBytes]
+	if nl := strings.LastIndexByte(cut, '\n'); nl > 0 {
+		cut = cut[:nl+1]
+	}
+	return cut, true
 }
 
 // GetWorkingDiff returns parsed diff hunks (or binary metadata) for a staged, unstaged, or untracked file.
@@ -505,7 +546,11 @@ func GetWorkingDiff(ctx context.Context, loc RepoLocation, relPath string, stage
 		return fd, fmt.Errorf("git diff failed: %s (%w)", strings.TrimSpace(stderr), err)
 	}
 
-	fd = ParseUnifiedDiff(relPath, stdout)
+	capped, truncated := truncateRawDiff(stdout)
+	fd = ParseUnifiedDiff(relPath, capped)
+	if truncated && !fd.IsBinary {
+		fd.Truncated = true
+	}
 	if fd.IsBinary {
 		fd.OldSize, fd.NewSize = getWorkingBinarySizes(ctx, loc, relPath, staged)
 	}
@@ -584,9 +629,11 @@ func readRepoFileBytes(ctx context.Context, loc RepoLocation, relPath string, ma
 		return nil, info.Size(), err
 	}
 	defer f.Close()
-	buf := make([]byte, maxBytes)
-	n, _ := f.Read(buf)
-	return buf[:n], info.Size(), nil
+	data, rerr := io.ReadAll(io.LimitReader(f, maxBytes))
+	if rerr != nil {
+		return data, info.Size(), rerr
+	}
+	return data, info.Size(), nil
 }
 
 func getWorkingBinarySizes(ctx context.Context, loc RepoLocation, relPath string, staged bool) (int64, int64) {

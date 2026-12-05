@@ -106,23 +106,13 @@ export const GitConfigModal: React.FC<GitConfigModalProps> = ({
     msg: string;
   } | null>(null);
   const [testingSsh, setTestingSsh] = useState(false);
-
-  useEffect(() => {
-    if (!open) return;
-    const defaultScope = repo ? initialScope ?? "local" : "global";
-    setScope(defaultScope);
-    setGlobalDistro(repo?.isWsl ? repo.distro : "");
-    setShowAdvanced(Boolean(initialExpandAdvanced));
-
-    GitService.ListWSLDistros()
-      .then((list) => setDistros(list ?? []))
-      .catch(() => setDistros([]));
-  }, [open, repo?.path, initialScope]);
+  const loadSeqRef = React.useRef(0);
 
   const loadConfig = async (
     targetScope: "local" | "global",
     distroForGlobal: string
   ) => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const effectiveDistro =
@@ -136,6 +126,7 @@ export const GitConfigModal: React.FC<GitConfigModalProps> = ({
         GitService.ListSSHKeys(repo?.path ?? "", effectiveDistro),
         repo?.path ? GitService.ListRemotes(repo.path) : Promise.resolve([]),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setBundle(b);
       setSshKeys(keys ?? []);
       const rList = rem ?? [];
@@ -155,17 +146,31 @@ export const GitConfigModal: React.FC<GitConfigModalProps> = ({
       setSigningKey(src.signingKey ?? "");
       setSshCommand(src.sshCommand ?? "");
     } catch (err) {
-      onNotify("error", `加载 Git 配置失败: ${err}`);
+      if (seq === loadSeqRef.current) {
+        onNotify("error", `加载 Git 配置失败: ${err}`);
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     if (!open) return;
+    const defaultScope = repo ? initialScope ?? "local" : "global";
+    const defaultDistro = repo?.isWsl ? repo.distro : "";
+    setScope(defaultScope);
+    setGlobalDistro(defaultDistro);
+    setShowAdvanced(Boolean(initialExpandAdvanced));
     setSshTestResult(null);
-    loadConfig(scope, globalDistro);
-  }, [open, scope, globalDistro, repo?.path]);
+
+    GitService.ListWSLDistros()
+      .then((list) => setDistros(list ?? []))
+      .catch(() => setDistros([]));
+    void loadConfig(defaultScope, defaultDistro);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, repo?.path, initialScope]);
 
   if (!open) return null;
 
@@ -330,7 +335,10 @@ export const GitConfigModal: React.FC<GitConfigModalProps> = ({
           <div className="flex items-center gap-1">
             {repo && (
               <button
-                onClick={() => setScope("local")}
+                onClick={() => {
+                  setScope("local");
+                  void loadConfig("local", globalDistro);
+                }}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-t-md text-[12px] font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
                   scope === "local"
                     ? "bg-white border-[#0284c7] text-[#0284c7]"
@@ -342,7 +350,10 @@ export const GitConfigModal: React.FC<GitConfigModalProps> = ({
               </button>
             )}
             <button
-              onClick={() => setScope("global")}
+              onClick={() => {
+                setScope("global");
+                void loadConfig("global", globalDistro);
+              }}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-t-md text-[12px] font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
                 scope === "global"
                   ? "bg-white border-[#0284c7] text-[#0284c7]"
@@ -359,7 +370,11 @@ export const GitConfigModal: React.FC<GitConfigModalProps> = ({
               <TerminalSquare className="w-3.5 h-3.5 text-[#64748b]" />
               <select
                 value={globalDistro}
-                onChange={(e) => setGlobalDistro(e.target.value)}
+                onChange={(e) => {
+                  const nextDistro = e.target.value;
+                  setGlobalDistro(nextDistro);
+                  void loadConfig("global", nextDistro);
+                }}
                 className="px-2 py-1 rounded bg-white border border-[#cbd5e1] text-[11px] font-medium text-[#0b1c30] outline-none focus:border-[#0284c7]"
               >
                 <option value="">Windows 本机 Git</option>

@@ -2,6 +2,7 @@ package git
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -261,9 +262,11 @@ func classifyRemoteError(ctx context.Context, loc RepoLocation, remoteName strin
 	isHTTPAuthError := strings.Contains(low, "could not read username") ||
 		strings.Contains(low, "could not read password") ||
 		strings.Contains(low, "terminal prompts disabled") ||
-		strings.Contains(low, "authentication failed")
+		strings.Contains(low, "authentication failed") ||
+		strings.Contains(low, "invalid username or password") ||
+		strings.Contains(low, "http basic: access denied")
 
-	if isHTTP && (isPush || isHTTPAuthError) {
+	if isHTTP && isHTTPAuthError {
 		code = "HTTPS_REMOTE"
 	} else if len(remotes) == 0 ||
 		strings.Contains(low, "no configured push destination") ||
@@ -353,7 +356,7 @@ func PushWithOptionsProgress(ctx context.Context, loc RepoLocation, opID string,
 	}
 
 	// Check if upstream exists
-	_, _, uerr := RunGit(ctx, loc, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+	uOut, _, uerr := RunGit(ctx, loc, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
 	needsUpstream := uerr != nil || setUpstream
 	args := []string{"push", "--progress"}
 	if forceWithLease {
@@ -363,6 +366,8 @@ func PushWithOptionsProgress(ctx context.Context, loc RepoLocation, opID string,
 	if needsUpstream {
 		remoteName = resolveDefaultRemote(ctx, loc, "")
 		args = append(args, "--set-upstream", remoteName, currentBranch)
+	} else if parts := strings.SplitN(strings.TrimSpace(uOut), "/", 2); len(parts) == 2 {
+		remoteName = parts[0]
 	}
 
 	if onProgress != nil {
@@ -629,6 +634,14 @@ func GetConflictFile(ctx context.Context, loc RepoLocation, relPath string) (Con
 	rawBytes, _, err := readRepoFileBytes(ctx, loc, relPath, 2*1024*1024)
 	if err != nil {
 		return res, err
+	}
+	checkLen := len(rawBytes)
+	if checkLen > 8192 {
+		checkLen = 8192
+	}
+	if bytes.IndexByte(rawBytes[:checkLen], 0) >= 0 {
+		res.IsBinary = true
+		return res, nil
 	}
 	text := strings.ReplaceAll(string(rawBytes), "\r\n", "\n")
 	res.RawContent = text

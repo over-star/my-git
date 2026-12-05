@@ -241,6 +241,7 @@ type ConflictFileContent struct {
 	RawContent   string          `json:"rawContent"`
 	Blocks       []ConflictBlock `json:"blocks"`
 	HasConflicts bool            `json:"hasConflicts"`
+	IsBinary     bool            `json:"isBinary"`
 }
 
 // CloneProgressEvent streams clone progress to the frontend.

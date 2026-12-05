@@ -117,6 +117,7 @@ function buildFileTree<T extends { path: string }>(items: T[]): TreeNode<T>[] {
 
 const ROW_HEIGHT = 26;
 const LANE_SPACING = 10;
+const HISTORY_PAGE_SIZE = 500;
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
   repo,
@@ -144,7 +145,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [debouncedSearch, setDebouncedSearch] = useState("");
 
   const [commits, setCommits] = useState<CommitItem[]>([]);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [manualRefreshTick, setManualRefreshTick] = useState(0);
 
   const [selectedHash, setSelectedHash] = useState<string | null>(null);
   const [detail, setDetail] = useState<CommitDetail | null>(null);
@@ -224,7 +228,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     return () => clearTimeout(t);
   }, [searchInput]);
 
-  // Load all commits when repo, branch, search, or refreshKey changes;
+  // Load commits (paginated) when repo, branch, search, or refreshKey changes;
   // preserve selected commit across background refreshes.
   useEffect(() => {
     let cancelled = false;
@@ -238,13 +242,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       selectedBranch,
       debouncedSearch,
       0,
-      0
+      HISTORY_PAGE_SIZE
     )
       .then((page) => {
         if (cancelled) return;
         const list = page.commits ?? [];
         loadedQueryKeyRef.current = queryKey;
         setCommits(list);
+        setHasMore(Boolean(page.hasMore));
         if (isQueryChanged && listRef.current) {
           listRef.current.scrollTop = 0;
           setScrollTop(0);
@@ -269,7 +274,42 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [repo.path, selectedBranch, debouncedSearch, refreshKey]);
+  }, [repo.path, selectedBranch, debouncedSearch, refreshKey, manualRefreshTick]);
+
+  const loadMoreCommits = async () => {
+    if (loading || loadingMore || !hasMore) return;
+    const expectedQueryKey = `${repo.path}\0${selectedBranch}\0${debouncedSearch}`;
+    setLoadingMore(true);
+    try {
+      const page = await GitService.GetCommitHistory(
+        repo.path,
+        selectedBranch,
+        debouncedSearch,
+        commits.length,
+        HISTORY_PAGE_SIZE
+      );
+      if (loadedQueryKeyRef.current !== expectedQueryKey) return;
+      const next = page.commits ?? [];
+      setHasMore(Boolean(page.hasMore));
+      if (next.length > 0) {
+        setCommits((prev) => {
+          const seen = new Set(prev.map((c) => c.hash));
+          const merged = [...prev];
+          for (const item of next) {
+            if (!seen.has(item.hash)) {
+              seen.add(item.hash);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+      }
+    } catch (err) {
+      onNotify("error", `Failed to load more commits: ${err}`);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   // Focus and scroll to a specific commit once per signal (e.g. clicking a branch in All Commits mode)
   useEffect(() => {
@@ -444,7 +484,16 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   );
 
   const handleListScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    setScrollTop(e.currentTarget.scrollTop);
+    const el = e.currentTarget;
+    setScrollTop(el.scrollTop);
+    if (
+      hasMore &&
+      !loading &&
+      !loadingMore &&
+      el.scrollTop + el.clientHeight >= el.scrollHeight - ROW_HEIGHT * 16
+    ) {
+      void loadMoreCommits();
+    }
   };
 
   const filteredChangedFiles = useMemo(() => {
@@ -602,11 +651,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
           <div className="flex items-center gap-2 shrink-0">
             <span className="font-mono text-[12px] text-[#64748b]">
-              {commits.length} commits
+              {commits.length}
+              {hasMore ? "+" : ""} commits
             </span>
             <button
               title="Refresh history"
-              onClick={() => setDebouncedSearch((s) => s)}
+              onClick={() => setManualRefreshTick((t) => t + 1)}
               className="p-1 rounded hover:bg-[#e2e8f0] text-[#64748b] cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -647,7 +697,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           ) : (
             <div
               style={{
-                height: commits.length * ROW_HEIGHT,
+                height: commits.length * ROW_HEIGHT + (hasMore ? 36 : 0),
                 position: "relative",
               }}
             >
@@ -864,6 +914,29 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   </div>
                 );
               })}
+              {hasMore && (
+                <div
+                  style={{
+                    position: "absolute",
+                    top: commits.length * ROW_HEIGHT,
+                    left: 0,
+                    right: 0,
+                    height: 36,
+                  }}
+                  className="flex items-center justify-center border-t border-[#f1f5f9] bg-[#f8fafc]/70"
+                >
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={() => void loadMoreCommits()}
+                    className="px-3 py-1 rounded text-[11px] font-medium text-[#0284c7] hover:bg-[#e0f2fe] disabled:opacity-50 cursor-pointer"
+                  >
+                    {loadingMore
+                      ? "Loading more commits..."
+                      : `Load more commits (${HISTORY_PAGE_SIZE})`}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

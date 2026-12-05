@@ -1,10 +1,10 @@
 {
     "fixed":  {
-                  "file_version":  "0.1.11"
+                  "file_version":  "0.1.12"
               },
     "info":  {
                  "0000":  {
-                              "ProductVersion":  "0.1.11",
+                              "ProductVersion":  "0.1.12",
                               "CompanyName":  "over-star",
                               "FileDescription":  "mygit - Lightweight Windows \u0026 WSL2 Git GUI Client",
                               "LegalCopyright":  "濠?2026, over-star",

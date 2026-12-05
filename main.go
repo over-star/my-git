@@ -175,6 +175,7 @@ func main() {
 	mainWin.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
 		captureAndSaveWindowState()
 		if allowQuit.Load() {
+			gitService.StopWatcher()
 			return
 		}
 		event.Cancel()
@@ -191,6 +192,7 @@ func main() {
 	trayMenu.AddSeparator()
 	trayMenu.Add("退出 mygit").OnClick(func(_ *application.Context) {
 		captureAndSaveWindowState()
+		gitService.StopWatcher()
 		allowQuit.Store(true)
 		app.Quit()
 	})

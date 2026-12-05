@@ -445,17 +445,25 @@ func buildPartialPatch(
 }
 
 func canEmitNoNewline(lines []rawDiffLine, idx int, kind byte) bool {
+	hasOldAfter := false
+	hasNewAfter := false
 	for j := idx + 1; j < len(lines); j++ {
 		nextKind := lines[j].kind
-		if kind == '-' && (nextKind == '-' || nextKind == ' ') {
-			return false
+		if nextKind == '-' || nextKind == ' ' {
+			hasOldAfter = true
 		}
-		if kind == '+' && (nextKind == '+' || nextKind == ' ') {
-			return false
-		}
-		if kind == ' ' {
-			return false
+		if nextKind == '+' || nextKind == ' ' {
+			hasNewAfter = true
 		}
 	}
-	return true
+	switch kind {
+	case '-':
+		return !hasOldAfter
+	case '+':
+		return !hasNewAfter
+	case ' ':
+		return !hasOldAfter
+	default:
+		return false
+	}
 }
