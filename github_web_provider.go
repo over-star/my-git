@@ -451,7 +451,45 @@ func isSemverNewer(vCandidate, vCurrent string) bool {
 	if cPre != "" && curPre == "" {
 		return false
 	}
-	return cPre > curPre
+	return comparePrerelease(cPre, curPre) > 0
+}
+
+func comparePrerelease(a, b string) int {
+	if a == b {
+		return 0
+	}
+	pa := strings.Split(a, ".")
+	pb := strings.Split(b, ".")
+	for i := 0; i < len(pa) && i < len(pb); i++ {
+		if pa[i] == pb[i] {
+			continue
+		}
+		na, errA := strconv.Atoi(pa[i])
+		nb, errB := strconv.Atoi(pb[i])
+		if errA == nil && errB == nil {
+			if na > nb {
+				return 1
+			}
+			return -1
+		}
+		if errA == nil {
+			return -1
+		}
+		if errB == nil {
+			return 1
+		}
+		if pa[i] > pb[i] {
+			return 1
+		}
+		return -1
+	}
+	if len(pa) > len(pb) {
+		return 1
+	}
+	if len(pa) < len(pb) {
+		return -1
+	}
+	return 0
 }
 
 func parseSemverParts(v string) ([3]int, string) {

@@ -371,6 +371,10 @@ export function StashPush(repoPath: string, message: string, includeUntracked: b
     return $Call.ByID(903313074, repoPath, message, includeUntracked);
 }
 
+export function StopWatcher(): $CancellablePromise<void> {
+    return $Call.ByID(17110479);
+}
+
 export function TestSSHConnection(repoPath: string, sshCommand: string, distroOverride: string): $CancellablePromise<git$0.OpResult> {
     return $Call.ByID(1903428893, repoPath, sshCommand, distroOverride);
 }

@@ -150,6 +150,7 @@ export interface ConflictFileContent {
     "rawContent": string;
     "blocks": ConflictBlock[] | null;
     "hasConflicts": boolean;
+    "isBinary": boolean;
 }
 
 /**

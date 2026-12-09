@@ -211,18 +211,27 @@ func (s *UpdateService) CheckForUpdate() UpdateStatus {
 		return s.setError("Updater is not initialized")
 	}
 
-	s.mu.RLock()
+	var busySnapshot UpdateStatus
+	alreadyBusy := false
+	s.mu.Lock()
 	curState := s.status.State
-	s.mu.RUnlock()
-	if curState == "downloading" || curState == "verifying" || curState == "installing" || curState == "ready" {
-		return s.GetUpdateStatus()
+	if curState == "checking" || curState == "downloading" || curState == "verifying" || curState == "installing" || curState == "ready" {
+		alreadyBusy = true
+		busySnapshot = s.status
+	} else {
+		s.status.State = "checking"
+		s.status.ErrorMessage = ""
+		s.status.CanSelfUpdate = canWriteExeDir()
+		busySnapshot = s.status
 	}
+	s.mu.Unlock()
 
-	s.updateAndEmit(func(st *UpdateStatus) {
-		st.State = "checking"
-		st.ErrorMessage = ""
-		st.CanSelfUpdate = canWriteExeDir()
-	})
+	if alreadyBusy {
+		return busySnapshot
+	}
+	if s.app != nil {
+		s.app.Event.Emit("update:status", busySnapshot)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -261,27 +270,43 @@ func (s *UpdateService) DownloadAndInstall() UpdateStatus {
 		return s.setError("Install directory is not writable. Please download the installer from GitHub Releases or run as administrator.")
 	}
 
-	s.mu.RLock()
+	var busySnapshot UpdateStatus
+	var avail *UpdateReleaseInfo
+	alreadyBusy := false
+	s.mu.Lock()
 	curState := s.status.State
-	avail := s.status.Available
-	s.mu.RUnlock()
+	if curState == "checking" || curState == "downloading" || curState == "verifying" || curState == "installing" || curState == "ready" {
+		alreadyBusy = true
+		busySnapshot = s.status
+	} else {
+		avail = s.status.Available
+		if avail != nil {
+			s.status.State = "downloading"
+			s.status.DownloadedBytes = 0
+			s.status.Percent = 0
+			s.status.ErrorMessage = ""
+			busySnapshot = s.status
+		}
+	}
+	s.mu.Unlock()
 
-	if curState == "ready" {
-		return s.GetUpdateStatus()
+	if alreadyBusy {
+		return busySnapshot
 	}
 	if avail == nil {
 		checked := s.CheckForUpdate()
 		if checked.Available == nil {
 			return checked
 		}
+		s.updateAndEmit(func(st *UpdateStatus) {
+			st.State = "downloading"
+			st.DownloadedBytes = 0
+			st.Percent = 0
+			st.ErrorMessage = ""
+		})
+	} else if s.app != nil {
+		s.app.Event.Emit("update:status", busySnapshot)
 	}
-
-	s.updateAndEmit(func(st *UpdateStatus) {
-		st.State = "downloading"
-		st.DownloadedBytes = 0
-		st.Percent = 0
-		st.ErrorMessage = ""
-	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()

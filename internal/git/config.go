@@ -187,7 +187,35 @@ func SaveGitConfig(ctx context.Context, upd GitConfigUpdate) (OpResult, error) {
 		}{"init.defaultBranch", strings.TrimSpace(upd.DefaultBranch)})
 	}
 
+	// Read current values once so unchanged or already-unset keys don't spawn extra processes (especially in WSL2).
+	existing := make(map[string]string)
+	var listOut string
+	var listErr error
+	if skipCD {
+		listOut, _, listErr = RunGitInDir(ctx, loc, "config", scopeFlag, "--list")
+	} else {
+		listOut, _, listErr = RunGit(ctx, loc, "config", scopeFlag, "--list")
+	}
+	hasSnapshot := listErr == nil
+	if hasSnapshot {
+		for _, line := range strings.Split(strings.ReplaceAll(listOut, "\r\n", "\n"), "\n") {
+			if kv := strings.SplitN(line, "=", 2); len(kv) == 2 {
+				existing[strings.ToLower(strings.TrimSpace(kv[0]))] = strings.TrimSpace(kv[1])
+			}
+		}
+	}
+
 	for _, p := range pairs {
+		lk := strings.ToLower(p.key)
+		if hasSnapshot {
+			curVal, exists := existing[lk]
+			if p.val == "" && !exists {
+				continue
+			}
+			if p.val != "" && exists && curVal == p.val {
+				continue
+			}
+		}
 		var args []string
 		if p.val == "" {
 			args = []string{"config", scopeFlag, "--unset-all", p.key}

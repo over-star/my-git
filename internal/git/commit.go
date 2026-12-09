@@ -205,6 +205,7 @@ func buildCommitLogArgs(format, ref, search string, skip, limit int) []string {
 	args := []string{
 		"log",
 		"--date-order",
+		"--decorate=full",
 		fmt.Sprintf("--format=%s", format),
 	}
 	if search == "" {
@@ -214,6 +215,13 @@ func buildCommitLogArgs(format, ref, search string, skip, limit int) []string {
 		if limit > 0 {
 			args = append(args, fmt.Sprintf("-n%d", limit+1))
 		}
+	} else if limit > 0 {
+		// Bound worst-case history scan during interactive search on huge repositories
+		maxScan := (skip + limit) * 20
+		if maxScan < 5000 {
+			maxScan = 5000
+		}
+		args = append(args, fmt.Sprintf("-n%d", maxScan))
 	}
 	if ref == "" || ref == "__ALL__" {
 		args = append(args, "--exclude=refs/stash", "--all", "--")
@@ -357,7 +365,9 @@ func parseDecorateRefs(raw string) []RefBadge {
 		}
 		if strings.HasPrefix(p, "HEAD -> ") {
 			badges = append(badges, RefBadge{Name: "HEAD", Type: "head"})
-			branchName := strings.TrimPrefix(strings.TrimPrefix(p, "HEAD -> "), "heads/")
+			branchName := strings.TrimPrefix(p, "HEAD -> ")
+			branchName = strings.TrimPrefix(branchName, "refs/heads/")
+			branchName = strings.TrimPrefix(branchName, "heads/")
 			badges = append(badges, RefBadge{Name: branchName, Type: "local"})
 			continue
 		}
@@ -366,11 +376,24 @@ func parseDecorateRefs(raw string) []RefBadge {
 			continue
 		}
 		if strings.HasPrefix(p, "tag: ") {
-			badges = append(badges, RefBadge{Name: strings.TrimPrefix(p, "tag: "), Type: "tag"})
+			tagName := strings.TrimPrefix(p, "tag: ")
+			tagName = strings.TrimPrefix(tagName, "refs/tags/")
+			badges = append(badges, RefBadge{Name: tagName, Type: "tag"})
+			continue
+		}
+		if strings.HasPrefix(p, "refs/heads/") {
+			badges = append(badges, RefBadge{Name: strings.TrimPrefix(p, "refs/heads/"), Type: "local"})
 			continue
 		}
 		if strings.HasPrefix(p, "heads/") {
 			badges = append(badges, RefBadge{Name: strings.TrimPrefix(p, "heads/"), Type: "local"})
+			continue
+		}
+		if strings.HasPrefix(p, "refs/remotes/") {
+			rem := strings.TrimPrefix(p, "refs/remotes/")
+			if !strings.HasSuffix(rem, "/HEAD") {
+				badges = append(badges, RefBadge{Name: rem, Type: "remote"})
+			}
 			continue
 		}
 		if strings.HasPrefix(p, "remotes/") {
@@ -378,6 +401,9 @@ func parseDecorateRefs(raw string) []RefBadge {
 			if !strings.HasSuffix(rem, "/HEAD") {
 				badges = append(badges, RefBadge{Name: rem, Type: "remote"})
 			}
+			continue
+		}
+		if strings.HasPrefix(p, "refs/stash") {
 			continue
 		}
 		if strings.Contains(p, "/") {
@@ -512,7 +538,11 @@ func GetCommitFileDiff(ctx context.Context, loc RepoLocation, hash, relPath stri
 	if err != nil && stdout == "" {
 		return FileDiff{Path: relPath, Hunks: []DiffHunk{}}, fmt.Errorf("commit file diff failed: %s (%w)", strings.TrimSpace(stderr), err)
 	}
-	fd := ParseUnifiedDiff(relPath, stdout)
+	capped, truncated := truncateRawDiff(stdout)
+	fd := ParseUnifiedDiff(relPath, capped)
+	if truncated && !fd.IsBinary {
+		fd.Truncated = true
+	}
 	if fd.IsBinary {
 		if sOut, _, err := RunGit(ctx, loc, "cat-file", "-s", hash+"^:"+relPath); err == nil {
 			fd.OldSize, _ = strconv.ParseInt(strings.TrimSpace(sOut), 10, 64)

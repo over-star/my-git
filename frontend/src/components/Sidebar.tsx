@@ -324,7 +324,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const worktreeByBranch = useMemo(() => {
     const map = new Map<string, WorktreeInfo>();
     for (const wt of worktrees) {
-      if (wt.branch) {
+      if (wt.branch && !wt.isPrunable) {
         map.set(wt.branch, wt);
       }
     }

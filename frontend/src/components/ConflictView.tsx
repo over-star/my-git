@@ -49,6 +49,8 @@ interface FileDraftState {
   segments: ConflictDocumentSegment[];
   rawMode: boolean;
   rawDraft: string;
+  isBinary?: boolean;
+  useCRLF?: boolean;
 }
 
 function splitFilePath(fullPath: string): { name: string; dir: string } {
@@ -298,7 +300,23 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
     setLoading(true);
     try {
       const res = await GitService.GetConflictFile(repo.path, filePath);
-      const raw = (res.rawContent ?? "").replace(/\r\n/g, "\n");
+      if (res.isBinary) {
+        setDrafts((prev) => ({
+          ...prev,
+          [key]: {
+            rawOriginal: "",
+            segments: [],
+            rawMode: false,
+            rawDraft: "",
+            isBinary: true,
+          },
+        }));
+        setActiveConflictIdx(0);
+        return;
+      }
+      const rawContent = res.rawContent ?? "";
+      const useCRLF = rawContent.includes("\r\n");
+      const raw = rawContent.replace(/\r\n/g, "\n");
       const segments = parseConflictDocument(raw);
       setDrafts((prev) => ({
         ...prev,
@@ -307,6 +325,7 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
           segments,
           rawMode: false,
           rawDraft: raw,
+          useCRLF,
         },
       }));
       setActiveConflictIdx(0);
@@ -503,7 +522,7 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
   };
 
   const handleMarkResolved = async () => {
-    if (!selectedPath || !currentDraft) return;
+    if (!selectedPath || !currentDraft || currentDraft.isBinary) return;
     if (!readyToResolve) {
       onNotify(
         "error",
@@ -513,10 +532,13 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
     }
     setSaving(true);
     try {
+      const outText = currentDraft.useCRLF
+        ? mergedText.replace(/\r?\n/g, "\r\n")
+        : mergedText;
       await GitService.SaveResolvedConflict(
         repo.path,
         selectedPath,
-        mergedText,
+        outText,
         true
       );
       setDrafts((prev) => {
@@ -966,8 +988,37 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
                 </div>
               </div>
 
-              {/* Special Case: No text conflict markers found (delete/modify, binary, or externally cleaned) */}
-              {conflictSegments.length === 0 ? (
+              {/* Special Case: Binary or No text conflict markers found (delete/modify, binary, or externally cleaned) */}
+              {currentDraft.isBinary ? (
+                <div className="flex-1 flex flex-col items-center justify-center bg-white border border-[#e2e8f0] rounded-lg p-6 gap-4">
+                  <div className="max-w-md text-center flex flex-col gap-1.5">
+                    <div className="text-sm font-semibold text-[#0b1c30]">
+                      二进制文件冲突
+                    </div>
+                    <div className="text-xs text-[#64748b]">
+                      该文件为二进制文件，不支持文本逐行合并。请选择保留当前分支（Ours）或传入分支（Theirs）的版本并自动暂存：
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleResolveSpecialSide("ours")}
+                      className="px-4 py-2 rounded-md bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-medium cursor-pointer disabled:opacity-45"
+                    >
+                      采用 Ours 版本
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleResolveSpecialSide("theirs")}
+                      className="px-4 py-2 rounded-md bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium cursor-pointer disabled:opacity-45"
+                    >
+                      采用 Theirs 版本
+                    </button>
+                  </div>
+                </div>
+              ) : conflictSegments.length === 0 ? (
                 <div className="flex-1 flex flex-col min-h-0 bg-white border border-[#e2e8f0] rounded-lg overflow-hidden">
                   <div className="p-4 bg-[#fffbeb] border-b border-[#fde68a] flex items-center justify-between gap-4 flex-wrap">
                     <div className="text-xs text-[#92400e]">

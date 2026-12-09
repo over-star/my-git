@@ -34,6 +34,7 @@ var ignoredDirs = map[string]bool{
 
 // RepoWatcher watches a single active local repository for working-tree and .git metadata changes.
 type RepoWatcher struct {
+	opMu     sync.Mutex // serializes Watch/Stop lifecycle transitions
 	mu       sync.Mutex
 	watcher  *fsnotify.Watcher
 	stopCh   chan struct{}
@@ -50,7 +51,10 @@ func NewRepoWatcher(onChange func(repoPath string)) *RepoWatcher {
 
 // Watch switches the watcher to targetPath. Empty or WSL2 paths stop watching.
 func (rw *RepoWatcher) Watch(targetPath string) {
-	rw.Stop()
+	rw.opMu.Lock()
+	defer rw.opMu.Unlock()
+
+	rw.stopLocked()
 
 	trimmed := strings.TrimSpace(targetPath)
 	if trimmed == "" {
@@ -80,6 +84,12 @@ func (rw *RepoWatcher) Watch(targetPath string) {
 
 // Stop stops any active file system watcher.
 func (rw *RepoWatcher) Stop() {
+	rw.opMu.Lock()
+	defer rw.opMu.Unlock()
+	rw.stopLocked()
+}
+
+func (rw *RepoWatcher) stopLocked() {
 	rw.mu.Lock()
 	w := rw.watcher
 	stopCh := rw.stopCh
@@ -96,10 +106,51 @@ func (rw *RepoWatcher) Stop() {
 	}
 }
 
+func resolveGitDirs(root string) []string {
+	dotGit := filepath.Join(root, ".git")
+	info, err := os.Stat(dotGit)
+	if err != nil {
+		return nil
+	}
+	if info.IsDir() {
+		return []string{dotGit}
+	}
+	// Linked worktree: .git is a file containing "gitdir: <path>"
+	data, err := os.ReadFile(dotGit)
+	if err != nil {
+		return nil
+	}
+	line := strings.TrimSpace(string(data))
+	if !strings.HasPrefix(strings.ToLower(line), "gitdir:") {
+		return nil
+	}
+	gitDir := strings.TrimSpace(line[len("gitdir:"):])
+	if gitDir == "" {
+		return nil
+	}
+	gitDir = filepath.FromSlash(gitDir)
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Clean(filepath.Join(root, gitDir))
+	}
+	dirs := []string{gitDir}
+	if commonData, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+		rel := strings.TrimSpace(string(commonData))
+		if rel != "" {
+			commonDir := filepath.FromSlash(rel)
+			if !filepath.IsAbs(commonDir) {
+				commonDir = filepath.Clean(filepath.Join(gitDir, commonDir))
+			}
+			if commonDir != gitDir {
+				dirs = append(dirs, commonDir)
+			}
+		}
+	}
+	return dirs
+}
+
 func (rw *RepoWatcher) addRepoPaths(w *fsnotify.Watcher, root string) {
-	// Watch .git metadata directories
-	gitDir := filepath.Join(root, ".git")
-	if info, err := os.Stat(gitDir); err == nil && info.IsDir() {
+	// Watch .git metadata directories (supports both standard repos and linked worktrees)
+	for _, gitDir := range resolveGitDirs(root) {
 		for _, sub := range []string{
 			gitDir,
 			filepath.Join(gitDir, "refs"),
@@ -113,23 +164,34 @@ func (rw *RepoWatcher) addRepoPaths(w *fsnotify.Watcher, root string) {
 		}
 	}
 
-	// Watch working tree directories up to maxWatchedDirs
+	// Breadth-first (BFS) walk so shallow/top-level directories are prioritized within maxWatchedDirs
 	count := 0
-	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err != nil || !d.IsDir() {
-			return nil
-		}
-		if p != root && ignoredDirs[d.Name()] {
-			return filepath.SkipDir
-		}
-		if count >= maxWatchedDirs {
-			return filepath.SkipAll
-		}
-		if addErr := w.Add(p); addErr == nil {
+	queue := []string{root}
+	for len(queue) > 0 && count < maxWatchedDirs {
+		dir := queue[0]
+		queue = queue[1:]
+
+		if addErr := w.Add(dir); addErr == nil {
 			count++
 		}
-		return nil
-	})
+		if count >= maxWatchedDirs {
+			break
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, d := range entries {
+			if !d.IsDir() {
+				continue
+			}
+			if ignoredDirs[d.Name()] {
+				continue
+			}
+			queue = append(queue, filepath.Join(dir, d.Name()))
+		}
+	}
 }
 
 func (rw *RepoWatcher) loop(w *fsnotify.Watcher, stopCh chan struct{}, repoPath string) {

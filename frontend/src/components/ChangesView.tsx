@@ -410,14 +410,22 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
     setAnchorPath(file.path);
   };
 
-  // Load diff whenever selection or flags change
+  // Load diff whenever selection or flags change; avoid flashing or resetting selection on no-op background refreshes
+  const lastDiffTargetRef = useRef<string>("");
   useEffect(() => {
     if (!selected) {
+      lastDiffTargetRef.current = "";
       setDiff(null);
       return;
     }
+    const targetKey = `${repo.path}\0${selected.file.path}\0${selected.staged}\0${selected.file.status}\0${ignoreWhitespace}`;
+    const isTargetSwitch = lastDiffTargetRef.current !== targetKey;
+    lastDiffTargetRef.current = targetKey;
+
     let cancelled = false;
-    setDiffLoading(true);
+    if (isTargetSwitch) {
+      setDiffLoading(true);
+    }
     GitService.GetWorkingDiff(
       repo.path,
       selected.file.path,
@@ -426,7 +434,17 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
       ignoreWhitespace
     )
       .then((res) => {
-        if (!cancelled) setDiff(res);
+        if (cancelled) return;
+        setDiff((prev) => {
+          if (
+            !isTargetSwitch &&
+            prev &&
+            JSON.stringify(prev) === JSON.stringify(res)
+          ) {
+            return prev;
+          }
+          return res;
+        });
       })
       .catch((err) => {
         if (!cancelled)
@@ -445,7 +463,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
           });
       })
       .finally(() => {
-        if (!cancelled) setDiffLoading(false);
+        if (!cancelled && isTargetSwitch) setDiffLoading(false);
       });
     return () => {
       cancelled = true;
@@ -844,6 +862,9 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
   const activeCommitDisabled =
     effectiveCommitMode === "commit-push" ? commitPushDisabled : commitDisabled;
 
+  const handleCommitRef = useRef(handleCommit);
+  handleCommitRef.current = handleCommit;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter") return;
@@ -854,9 +875,9 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
       }
       e.preventDefault();
       if (e.shiftKey) {
-        if (!commitPushDisabled) handleCommit(true);
+        if (!commitPushDisabled) void handleCommitRef.current(true);
       } else if (!activeCommitDisabled) {
-        handleCommit(effectiveCommitMode === "commit-push");
+        void handleCommitRef.current(effectiveCommitMode === "commit-push");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -1849,9 +1870,15 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                     ? () => onConfirmDiscard([selected.file])
                     : undefined
                 }
-                canPartialOperate={!ignoreWhitespace && !diff?.truncated}
+                canPartialOperate={
+                  !ignoreWhitespace &&
+                  !diff?.truncated &&
+                  !selected.file.conflicted
+                }
                 partialDisabledReason={
-                  ignoreWhitespace
+                  selected.file.conflicted
+                    ? "冲突文件请前往「冲突解决」或整文件操作"
+                    : ignoreWhitespace
                     ? "关闭「忽略空白差异」后可使用块/行级暂存与丢弃"
                     : diff?.truncated
                     ? "文件过大已截断，请使用整文件操作"

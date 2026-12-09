@@ -405,6 +405,15 @@ export function App() {
 
   const activeRepo = tabs.find((t) => t.path === activePath) ?? null;
 
+  const activePathRef = React.useRef<string | null>(activePath);
+  const tabsRef = React.useRef<RepoLocation[]>(tabs);
+  useEffect(() => {
+    activePathRef.current = activePath;
+  }, [activePath]);
+  useEffect(() => {
+    tabsRef.current = tabs;
+  }, [tabs]);
+
   const refreshSeqRef = React.useRef(0);
   const repoRefSigRef = React.useRef<Record<string, string>>({});
   const remoteBusyRef = React.useRef<"fetch" | "pull" | "push" | null>(null);
@@ -470,10 +479,11 @@ export function App() {
       repoPath?: string,
       opts?: { skipHistoryBump?: boolean; silent?: boolean }
     ) => {
-      const target = repoPath ?? activePath;
+      const target = repoPath ?? activePathRef.current;
       if (!target) return;
+      const isTargetActive = () => target === activePathRef.current;
       const seq = ++refreshSeqRef.current;
-      if (!opts?.silent) {
+      if (!opts?.silent && isTargetActive()) {
         setRefreshing(true);
       }
       let firstError: unknown = null;
@@ -492,11 +502,11 @@ export function App() {
       const tasks = [
         GitService.ListBranches(target)
           .then((br) => {
-            if (seq !== refreshSeqRef.current) return;
             const nextBranches = br ?? [];
             snap.branches = nextBranches;
-            setBranches(nextBranches);
             updateRepoCache(target, { branches: nextBranches });
+            if (!isTargetActive() || seq !== refreshSeqRef.current) return;
+            setBranches(nextBranches);
             setLastBranchRefState((prev) =>
               prev.repoPath === target &&
               prev.ref &&
@@ -521,18 +531,18 @@ export function App() {
         GitService.GetPinnedBranches(target)
           .catch(() => [] as string[])
           .then((pins) => {
-            if (seq !== refreshSeqRef.current) return;
             const nextPins = pins ?? [];
-            setPinnedBranches(nextPins);
             updateRepoCache(target, { pinnedBranches: nextPins });
+            if (!isTargetActive() || seq !== refreshSeqRef.current) return;
+            setPinnedBranches(nextPins);
           }),
 
         GitService.GetStatus(target, appSettingsRef.current.ignoreWhitespace)
           .then((st) => {
-            if (seq !== refreshSeqRef.current) return;
             snap.status = st;
-            setStatus(st);
             updateRepoCache(target, { status: st });
+            if (!isTargetActive() || seq !== refreshSeqRef.current) return;
+            setStatus(st);
           })
           .catch((err) => {
             if (firstError === null) firstError = err;
@@ -540,11 +550,11 @@ export function App() {
 
         GitService.ListTags(target)
           .then((tg) => {
-            if (seq !== refreshSeqRef.current) return;
             const nextTags = tg ?? [];
             snap.tags = nextTags;
-            setTags(nextTags);
             updateRepoCache(target, { tags: nextTags });
+            if (!isTargetActive() || seq !== refreshSeqRef.current) return;
+            setTags(nextTags);
             setHistoryBranchState((prev) =>
               prev.repoPath === target &&
               prev.ref.startsWith("refs/tags/") &&
@@ -559,11 +569,11 @@ export function App() {
 
         GitService.ListStashes(target)
           .then((sh) => {
-            if (seq !== refreshSeqRef.current) return;
             const nextStashes = sh ?? [];
             snap.stashes = nextStashes;
-            setStashes(nextStashes);
             updateRepoCache(target, { stashes: nextStashes });
+            if (!isTargetActive() || seq !== refreshSeqRef.current) return;
+            setStashes(nextStashes);
             setHistoryBranchState((prev) =>
               prev.repoPath === target &&
               prev.ref.startsWith("stash@{") &&
@@ -579,24 +589,23 @@ export function App() {
         GitService.ListRemotes(target)
           .catch(() => [] as RemoteInfo[])
           .then((rm) => {
-            if (seq !== refreshSeqRef.current) return;
             const nextRemotes = rm ?? [];
-            setRemotes(nextRemotes);
             updateRepoCache(target, { remotes: nextRemotes });
+            if (!isTargetActive() || seq !== refreshSeqRef.current) return;
+            setRemotes(nextRemotes);
           }),
 
         GitService.ListWorktrees(target)
           .catch(() => [] as WorktreeInfo[])
           .then((wts) => {
-            if (seq !== refreshSeqRef.current) return;
             const nextWts = wts ?? [];
-            setWorktrees(nextWts);
             updateRepoCache(target, { worktrees: nextWts });
+            if (!isTargetActive() || seq !== refreshSeqRef.current) return;
+            setWorktrees(nextWts);
           }),
 
         GitService.GetGitConfig(target, "")
           .then((cfg) => {
-            if (seq !== refreshSeqRef.current) return;
             const effName = cfg?.effective?.userName ?? "";
             const effEmail = cfg?.effective?.userEmail ?? "";
             const hasLocalOverride = Boolean(
@@ -611,8 +620,9 @@ export function App() {
                   : "global"
                 : "none") as "local" | "global" | "none",
             };
-            setEffectiveAuthor(nextAuthor);
             updateRepoCache(target, { effectiveAuthor: nextAuthor });
+            if (!isTargetActive() || seq !== refreshSeqRef.current) return;
+            setEffectiveAuthor(nextAuthor);
           })
           .catch((err) => {
             if (firstError === null) firstError = err;
@@ -620,7 +630,7 @@ export function App() {
       ];
 
       await Promise.allSettled(tasks);
-      if (seq !== refreshSeqRef.current) return;
+      if (!isTargetActive() || seq !== refreshSeqRef.current) return;
       const nextSig = [
         snap.status?.headSha ?? "",
         snap.status?.branch ?? "",
@@ -641,9 +651,9 @@ export function App() {
         if (!opts?.silent || prevSig === undefined || prevSig !== nextSig) {
           setHistoryRefreshKey((k) => k + 1);
         }
-        const curTab = tabs.find((t) => t.path === target);
+        const curTab = tabsRef.current.find((t) => t.path === target);
         if (curTab?.commonDir) {
-          for (const t of tabs) {
+          for (const t of tabsRef.current) {
             if (t.path !== target && t.commonDir === curTab.commonDir) {
               delete repoCacheRef.current[t.path];
             }
@@ -654,7 +664,7 @@ export function App() {
         setRefreshing(false);
       }
     },
-    [activePath, notify, tabs, updateRepoCache]
+    [notify, updateRepoCache]
   );
 
   // Restore saved tabs & layout on startup
@@ -670,32 +680,64 @@ export function App() {
         }
       })
       .catch(() => {});
-    GitService.GetSavedTabs()
-      .then(async (saved) => {
+    Promise.all([
+      GitService.GetSavedTabs(),
+      GitService.GetRecentRepos().catch(() => []),
+    ])
+      .then(async ([saved, recents]) => {
         const paths = saved.tabs ?? [];
         if (paths.length === 0) {
           setRepoModalOpen(true);
           return;
         }
-        const results = await Promise.allSettled(
-          paths.map((p) => GitService.OpenRepo(p))
-        );
-        const loaded: RepoLocation[] = [];
-        for (const r of results) {
-          if (r.status === "fulfilled") {
-            loaded.push(r.value);
+        const recentByPath = new Map((recents ?? []).map((r) => [r.path, r]));
+        const placeholders: RepoLocation[] = paths.map((p) => {
+          const rec = recentByPath.get(p);
+          const isWsl = rec?.isWsl ?? p.toLowerCase().startsWith("wsl://");
+          let distro = rec?.distro ?? "";
+          let linuxPath = rec?.linuxPath ?? "";
+          let name = rec?.name ?? "";
+          if (isWsl && (!distro || !linuxPath) && p.toLowerCase().startsWith("wsl://")) {
+            const rest = p.slice(6);
+            const slash = rest.indexOf("/");
+            distro = distro || (slash >= 0 ? rest.slice(0, slash) : rest);
+            linuxPath = linuxPath || (slash >= 0 ? rest.slice(slash) : "/");
           }
-        }
-        if (loaded.length === 0) {
-          setRepoModalOpen(true);
-          return;
-        }
-        setTabs(loaded);
+          if (!name) {
+            const norm = (isWsl ? linuxPath : p).replace(/[\\/]+$/, "");
+            const idx = Math.max(norm.lastIndexOf("/"), norm.lastIndexOf("\\"));
+            name = idx >= 0 ? norm.slice(idx + 1) : norm || p;
+          }
+          return {
+            path: p,
+            name,
+            isWsl,
+            distro,
+            linuxPath,
+            commonDir: "",
+            isWorktree: false,
+            gitVersion: "",
+            currentBranch: "",
+            headSha: "",
+            isDetached: false,
+            mergeState: "",
+            upstream: "",
+            ahead: 0,
+            behind: 0,
+          };
+        });
         const active =
-          saved.activeTab && loaded.some((l) => l.path === saved.activeTab)
+          saved.activeTab && placeholders.some((l) => l.path === saved.activeTab)
             ? saved.activeTab
-            : loaded[0].path;
+            : placeholders[0].path;
+        setTabs(placeholders);
         setActivePath(active);
+        // Validate active tab in background without blocking/dropping other saved tabs (e.g. slow WSL2 distros)
+        GitService.OpenRepo(active)
+          .then((loc) => {
+            setTabs((prev) => prev.map((t) => (t.path === active ? loc : t)));
+          })
+          .catch(() => {});
       })
       .catch(() => setRepoModalOpen(true))
       .finally(() => setTabsHydrated(true));
@@ -731,7 +773,7 @@ export function App() {
       const rawPath = String(ev?.data ?? ev ?? "").trim();
       if (!rawPath) return;
       GitService.OpenRepo(rawPath)
-        .then((loc) => handleOpenedRepo(loc))
+        .then((loc) => handleOpenedRepoRef.current(loc))
         .catch(() => {});
     });
 
@@ -952,7 +994,7 @@ export function App() {
   });
 
   const handleOpenedRepo = (loc: RepoLocation) => {
-    const isSameActive = loc.path === activePath;
+    const isSameActive = loc.path === activePathRef.current;
     setTabs((prev) => {
       const idx = prev.findIndex((t) => t.path === loc.path);
       if (idx >= 0) {
@@ -968,6 +1010,8 @@ export function App() {
       refreshRepo(loc.path);
     }
   };
+  const handleOpenedRepoRef = React.useRef(handleOpenedRepo);
+  handleOpenedRepoRef.current = handleOpenedRepo;
 
   const closeTabByPath = (repoPath: string) => {
     delete repoCacheRef.current[repoPath];
@@ -2092,10 +2136,10 @@ export function App() {
     }, 1500);
   };
 
-  const activeCommandLogs = commandLogs.filter(
-    (c) => !activePath || !c.repoPath || c.repoPath === activePath
-  );
-  const latestCmd = activeCommandLogs[0] ?? commandLogs[0] ?? null;
+  const activeCommandLogs = activePath
+    ? commandLogs.filter((c) => !c.repoPath || c.repoPath === activePath)
+    : commandLogs;
+  const latestCmd = activeCommandLogs[0] ?? null;
 
   const changedCount = (status?.unstaged?.length ?? 0) + (status?.staged?.length ?? 0);
   const conflictCount = status?.conflicted?.length ?? 0;
@@ -2919,9 +2963,9 @@ export function App() {
                     <Copy className="w-3 h-3" />
                   )}
                 </button>
-                {commandLogs.length > 1 && (
+                {activeCommandLogs.length > 1 && (
                   <span className="inline-flex items-center gap-0.5 pl-1 border-l border-current/15 text-[10px] opacity-70 shrink-0">
-                    <span>{commandLogs.length}</span>
+                    <span>{activeCommandLogs.length}</span>
                     <ChevronDown className="w-3 h-3" />
                   </span>
                 )}
@@ -2936,17 +2980,21 @@ export function App() {
               </div>
             )}
 
-            {cmdHistoryOpen && commandLogs.length > 0 && (
+            {cmdHistoryOpen && activeCommandLogs.length > 0 && (
               <div
                 onClick={(e) => e.stopPropagation()}
                 className="absolute left-0 top-7 z-50 w-[min(640px,78vw)] bg-white border border-[#cbd5e1] rounded-xl shadow-xl py-1.5 text-[12px] text-[#0b1c30]"
               >
                 <div className="px-3 py-1 border-b border-[#f1f5f9] flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[#64748b]">
-                  <span>最近执行的 Git 命令 ({commandLogs.length})</span>
+                  <span>最近执行的 Git 命令 ({activeCommandLogs.length})</span>
                   <button
                     type="button"
                     onClick={() => {
-                      setCommandLogs([]);
+                      setCommandLogs((prev) =>
+                        activePath
+                          ? prev.filter((c) => c.repoPath && c.repoPath !== activePath)
+                          : []
+                      );
                       setCmdHistoryOpen(false);
                     }}
                     className="text-[10px] font-medium normal-case text-[#64748b] hover:text-[#dc2626] cursor-pointer"
@@ -2955,7 +3003,7 @@ export function App() {
                   </button>
                 </div>
                 <div className="max-h-72 overflow-y-auto divide-y divide-[#f1f5f9]">
-                  {commandLogs.map((item) => {
+                  {activeCommandLogs.map((item) => {
                     const repoTab = item.repoPath
                       ? tabs.find((t) => t.path === item.repoPath)
                       : null;

@@ -397,7 +397,12 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
 
   if (diff.isBinary) {
     const delta = diff.newSize - diff.oldSize;
-    if (isImg && (imageLoading || (imageDiff && (imageDiff.oldDataUrl || imageDiff.newDataUrl)))) {
+    if (
+      isImg &&
+      (imageLoading ||
+        (imageDiff &&
+          (imageDiff.error || imageDiff.oldDataUrl || imageDiff.newDataUrl)))
+    ) {
       return (
         <div className="flex-1 min-h-0 overflow-auto bg-white p-5">
           <div className="max-w-4xl mx-auto">
@@ -564,154 +569,137 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
 
   if (mode === "split") {
     return (
-      <div className="flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden bg-white font-mono diff-code-font">
-        <div className="grid grid-cols-2 min-w-0 divide-x divide-[#cbd5e1]">
-          {/* Left (Old) */}
-          <div className="min-w-0 overflow-x-auto">
-            <div className="w-max min-w-full">
-              {splitHunks.map((hunk, hi) => {
-                const selSet = new Set(selectedByHunk[hi] ?? []);
-                return (
-                <div key={hi}>
-                  <div className="sticky top-0 z-10 min-h-[28px] py-0.5 flex items-center px-3 bg-[#f8fafc] border-y border-[#e2e8f0] text-[11px] text-[#64748b] select-text whitespace-pre">
+      <div className="flex-1 min-w-0 min-h-0 overflow-auto bg-white font-mono diff-code-font">
+        <div className="min-w-full w-max">
+          {splitHunks.map((hunk, hi) => {
+            const selSet = new Set(selectedByHunk[hi] ?? []);
+            return (
+              <div key={hi}>
+                <div className="sticky top-0 z-10 grid grid-cols-2 divide-x divide-[#cbd5e1] bg-[#f8fafc] border-y border-[#e2e8f0] text-[11px] text-[#64748b] min-h-[28px]">
+                  <div className="px-3 py-0.5 flex items-center select-text whitespace-pre min-w-0">
                     {hunk.header}
                   </div>
-                  {hunk.rows.map((row, ri) => {
-                    const leftSel = row.leftLineIdx !== undefined && selSet.has(row.leftLineIdx);
-                    const leftSelectable = partialEnabled && row.left?.type === "del";
-                    return (
-                    <div
-                      key={ri}
-                      style={{
-                        minHeight: "calc(var(--diff-font-size, 12px) + 8px)",
-                      }}
-                      className={`flex items-center ${
-                        leftSel
-                          ? "bg-[#fee2e2] text-[#7f1d1d]"
-                          : row.left?.type === "del"
-                          ? "bg-[#fef2f2] text-[#7f1d1d]"
-                          : row.left
-                          ? "bg-white text-[#0b1c30]"
-                          : "bg-[#f8fafc]"
-                      }`}
-                    >
-                      <span
-                        onClick={(e) => {
-                          if (leftSelectable) {
-                            toggleLineSelection(hi, row.leftLineIdx, e.shiftKey);
-                          }
-                        }}
-                        title={leftSelectable ? "点击选择行（Shift+点击范围选择）" : undefined}
-                        className={`w-10 min-w-[40px] shrink-0 h-full px-1.5 text-right select-none text-[11px] border-r border-[#e2e8f0] ${
-                          leftSel
-                            ? "bg-[#fecaca] text-[#991b1b] font-bold border-l-2 border-l-[#0284c7]"
-                            : row.left?.type === "del"
-                            ? "bg-[#fee2e2] text-[#dc2626]"
-                            : row.left
-                            ? "bg-[#f8fafc] text-[#94a3b8]"
-                            : "bg-[#f1f5f9]"
-                        } ${leftSelectable ? "cursor-pointer hover:brightness-95" : ""}`}
-                      >
-                        {row.left ? row.left.oldLine || "" : ""}
-                      </span>
-                      <span className="px-2 pr-6 whitespace-pre select-text">
-                        {row.left ? (
-                          <>
-                            <span className="inline-block w-3 select-none opacity-70">
-                              {row.left.type === "del" ? "-" : " "}
-                            </span>
-                            {renderLineContent(
-                              row.left.content,
-                              row.leftSegs,
-                              row.left.type === "del" ? "del" : "context"
-                            )}
-                          </>
-                        ) : (
-                          ""
-                        )}
-                      </span>
-                    </div>
-                    );
-                  })}
-                </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Right (New) */}
-          <div className="min-w-0 overflow-x-auto">
-            <div className="w-max min-w-full">
-              {splitHunks.map((hunk, hi) => {
-                const selSet = new Set(selectedByHunk[hi] ?? []);
-                return (
-                <div key={hi}>
-                  <div className="sticky top-0 z-10 min-h-[28px] py-0.5 flex items-center justify-between px-3 bg-[#f8fafc] border-y border-[#e2e8f0] text-[11px] text-[#64748b] select-text whitespace-pre">
-                    <span>{hunk.header}</span>
+                  <div className="px-3 py-0.5 flex items-center justify-between gap-2 select-text whitespace-pre min-w-0">
+                    <span className="truncate">{hunk.header}</span>
                     {renderHunkActions(hi)}
                   </div>
-                  {hunk.rows.map((row, ri) => {
-                    const rightSel = row.rightLineIdx !== undefined && selSet.has(row.rightLineIdx);
-                    const rightSelectable = partialEnabled && row.right?.type === "add";
-                    return (
+                </div>
+                {hunk.rows.map((row, ri) => {
+                  const leftSel = row.leftLineIdx !== undefined && selSet.has(row.leftLineIdx);
+                  const leftSelectable = partialEnabled && row.left?.type === "del";
+                  const rightSel = row.rightLineIdx !== undefined && selSet.has(row.rightLineIdx);
+                  const rightSelectable = partialEnabled && row.right?.type === "add";
+                  return (
                     <div
                       key={ri}
                       style={{
                         minHeight: "calc(var(--diff-font-size, 12px) + 8px)",
                       }}
-                      className={`flex items-center ${
-                        rightSel
-                          ? "bg-[#dcfce7] text-[#14532d]"
-                          : row.right?.type === "add"
-                          ? "bg-[#f0fdf4] text-[#14532d]"
-                          : row.right
-                          ? "bg-white text-[#0b1c30]"
-                          : "bg-[#f8fafc]"
-                      }`}
+                      className="grid grid-cols-2 divide-x divide-[#cbd5e1]"
                     >
-                      <span
-                        onClick={(e) => {
-                          if (rightSelectable) {
-                            toggleLineSelection(hi, row.rightLineIdx, e.shiftKey);
-                          }
-                        }}
-                        title={rightSelectable ? "点击选择行（Shift+点击范围选择）" : undefined}
-                        className={`w-10 min-w-[40px] shrink-0 h-full px-1.5 text-right select-none text-[11px] border-r border-[#e2e8f0] ${
-                          rightSel
-                            ? "bg-[#bbf7d0] text-[#15803d] font-bold border-l-2 border-l-[#0284c7]"
-                            : row.right?.type === "add"
-                            ? "bg-[#dcfce7] text-[#16a34a]"
-                            : row.right
-                            ? "bg-[#f8fafc] text-[#94a3b8]"
-                            : "bg-[#f1f5f9]"
-                        } ${rightSelectable ? "cursor-pointer hover:brightness-95" : ""}`}
+                      {/* Left (Old) */}
+                      <div
+                        className={`flex items-stretch min-w-0 ${
+                          leftSel
+                            ? "bg-[#fee2e2] text-[#7f1d1d]"
+                            : row.left?.type === "del"
+                            ? "bg-[#fef2f2] text-[#7f1d1d]"
+                            : row.left
+                            ? "bg-white text-[#0b1c30]"
+                            : "bg-[#f8fafc]"
+                        }`}
                       >
-                        {row.right ? row.right.newLine || "" : ""}
-                      </span>
-                      <span className="px-2 pr-6 whitespace-pre select-text">
-                        {row.right ? (
-                          <>
-                            <span className="inline-block w-3 select-none opacity-70">
-                              {row.right.type === "add" ? "+" : " "}
-                            </span>
-                            {renderLineContent(
-                              row.right.content,
-                              row.rightSegs,
-                              row.right.type === "add" ? "add" : "context"
-                            )}
-                          </>
-                        ) : (
-                          ""
-                        )}
-                      </span>
+                        <span
+                          onClick={(e) => {
+                            if (leftSelectable) {
+                              toggleLineSelection(hi, row.leftLineIdx, e.shiftKey);
+                            }
+                          }}
+                          title={leftSelectable ? "点击选择行（Shift+点击范围选择）" : undefined}
+                          className={`w-10 min-w-[40px] shrink-0 px-1.5 text-right select-none text-[11px] border-r border-[#e2e8f0] flex items-center justify-end ${
+                            leftSel
+                              ? "bg-[#fecaca] text-[#991b1b] font-bold border-l-2 border-l-[#0284c7]"
+                              : row.left?.type === "del"
+                              ? "bg-[#fee2e2] text-[#dc2626]"
+                              : row.left
+                              ? "bg-[#f8fafc] text-[#94a3b8]"
+                              : "bg-[#f1f5f9]"
+                          } ${leftSelectable ? "cursor-pointer hover:brightness-95" : ""}`}
+                        >
+                          {row.left ? row.left.oldLine || "" : ""}
+                        </span>
+                        <span className="px-2 pr-6 whitespace-pre select-text flex-1 min-w-0 flex items-center">
+                          {row.left ? (
+                            <>
+                              <span className="inline-block w-3 select-none opacity-70">
+                                {row.left.type === "del" ? "-" : " "}
+                              </span>
+                              {renderLineContent(
+                                row.left.content,
+                                row.leftSegs,
+                                row.left.type === "del" ? "del" : "context"
+                              )}
+                            </>
+                          ) : (
+                            ""
+                          )}
+                        </span>
+                      </div>
+
+                      {/* Right (New) */}
+                      <div
+                        className={`flex items-stretch min-w-0 ${
+                          rightSel
+                            ? "bg-[#dcfce7] text-[#14532d]"
+                            : row.right?.type === "add"
+                            ? "bg-[#f0fdf4] text-[#14532d]"
+                            : row.right
+                            ? "bg-white text-[#0b1c30]"
+                            : "bg-[#f8fafc]"
+                        }`}
+                      >
+                        <span
+                          onClick={(e) => {
+                            if (rightSelectable) {
+                              toggleLineSelection(hi, row.rightLineIdx, e.shiftKey);
+                            }
+                          }}
+                          title={rightSelectable ? "点击选择行（Shift+点击范围选择）" : undefined}
+                          className={`w-10 min-w-[40px] shrink-0 px-1.5 text-right select-none text-[11px] border-r border-[#e2e8f0] flex items-center justify-end ${
+                            rightSel
+                              ? "bg-[#bbf7d0] text-[#15803d] font-bold border-l-2 border-l-[#0284c7]"
+                              : row.right?.type === "add"
+                              ? "bg-[#dcfce7] text-[#16a34a]"
+                              : row.right
+                              ? "bg-[#f8fafc] text-[#94a3b8]"
+                              : "bg-[#f1f5f9]"
+                          } ${rightSelectable ? "cursor-pointer hover:brightness-95" : ""}`}
+                        >
+                          {row.right ? row.right.newLine || "" : ""}
+                        </span>
+                        <span className="px-2 pr-6 whitespace-pre select-text flex-1 min-w-0 flex items-center">
+                          {row.right ? (
+                            <>
+                              <span className="inline-block w-3 select-none opacity-70">
+                                {row.right.type === "add" ? "+" : " "}
+                              </span>
+                              {renderLineContent(
+                                row.right.content,
+                                row.rightSegs,
+                                row.right.type === "add" ? "add" : "context"
+                              )}
+                            </>
+                          ) : (
+                            ""
+                          )}
+                        </span>
+                      </div>
                     </div>
-                    );
-                  })}
-                </div>
-                );
-              })}
-            </div>
-          </div>
+                  );
+                })}
+              </div>
+            );
+          })}
         </div>
       </div>
     );

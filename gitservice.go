@@ -39,6 +39,12 @@ func (s *GitService) WatchRepo(repoPath string) {
 	}
 }
 
+func (s *GitService) StopWatcher() {
+	if s.watcher != nil {
+		s.watcher.Stop()
+	}
+}
+
 func (s *GitService) SetApp(app *application.App) {
 	s.app = app
 }
