@@ -21,7 +21,7 @@ export function getStatusTextColor(status: string, conflicted?: boolean): string
     case "D":
       return "text-[#dc2626] line-through";
     case "M":
-      return "text-[#0284c7]";
+      return "text-[#d97706]";
     case "R":
     case "C":
       return "text-[#7c3aed]";
@@ -35,7 +35,7 @@ export const StatusBadge: React.FC<{ status: string; conflicted?: boolean }> = (
   conflicted,
 }) => {
   const s = conflicted ? "U" : status || "M";
-  let classes = "bg-[#dbeafe] text-[#0284c7]";
+  let classes = "bg-[#fef3c7] text-[#b45309]";
   let title = "Modified";
 
   switch (s) {
@@ -59,7 +59,7 @@ export const StatusBadge: React.FC<{ status: string; conflicted?: boolean }> = (
       break;
     case "M":
     default:
-      classes = "bg-[#dbeafe] text-[#0284c7]";
+      classes = "bg-[#fef3c7] text-[#b45309]";
       title = "Modified";
       break;
   }

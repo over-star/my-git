@@ -15,6 +15,7 @@ import {
   ArrowUp,
   RefreshCw,
   Search,
+  X,
 } from "lucide-react";
 import type {
   FileDiff,
@@ -53,6 +54,41 @@ interface ChangesViewProps {
 const PREFIX_CHIPS = ["feat", "fix", "refactor", "docs", "chore"];
 const SUMMARY_RECOMMENDED_LIMIT = 200;
 
+function splitFilePath(filePath: string): { name: string; dir: string } {
+  const idx = filePath.lastIndexOf("/");
+  if (idx < 0) return { name: filePath, dir: "" };
+  return {
+    name: filePath.slice(idx + 1),
+    dir: filePath.slice(0, idx),
+  };
+}
+
+function formatFileRowLabel(file: FileStatus): {
+  primary: string;
+  secondary: string;
+  full: string;
+} {
+  if (file.origPath) {
+    const oldParts = splitFilePath(file.origPath);
+    const newParts = splitFilePath(file.path);
+    const full = `${file.origPath} → ${file.path}`;
+    if (oldParts.name === newParts.name) {
+      return {
+        primary: newParts.name,
+        secondary: `${oldParts.dir || "."} → ${newParts.dir || "."}`,
+        full,
+      };
+    }
+    return {
+      primary: `${oldParts.name} → ${newParts.name}`,
+      secondary: newParts.dir,
+      full,
+    };
+  }
+  const { name, dir } = splitFilePath(file.path);
+  return { primary: name, secondary: dir, full: file.path };
+}
+
 export const ChangesView: React.FC<ChangesViewProps> = ({
   repo,
   status,
@@ -83,8 +119,33 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
   );
   const [anchorPath, setAnchorPath] = useState<string | null>(null);
   const [diffMode, setDiffMode] = useState<"split" | "unified">("unified");
+  const [fileFilter, setFileFilter] = useState("");
   const [diff, setDiff] = useState<FileDiff | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
+
+  const normalizedFilter = fileFilter.trim().toLowerCase();
+  const filteredUnstaged = useMemo(() => {
+    if (!normalizedFilter) return unstaged;
+    return unstaged.filter(
+      (f) =>
+        f.path.toLowerCase().includes(normalizedFilter) ||
+        (f.origPath && f.origPath.toLowerCase().includes(normalizedFilter))
+    );
+  }, [unstaged, normalizedFilter]);
+
+  const filteredStaged = useMemo(() => {
+    if (!normalizedFilter) return staged;
+    return staged.filter(
+      (f) =>
+        f.path.toLowerCase().includes(normalizedFilter) ||
+        (f.origPath && f.origPath.toLowerCase().includes(normalizedFilter))
+    );
+  }, [staged, normalizedFilter]);
+
+  // Reset file filter when switching repos
+  useEffect(() => {
+    setFileFilter("");
+  }, [repo.path]);
 
   const [summary, setSummary] = useState("");
   const [description, setDescription] = useState("");
@@ -191,9 +252,9 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
         return;
       }
       const targetIsStaged =
-        (activeSection === "staged" && staged.length > 0) ||
-        (unstaged.length === 0 && staged.length > 0);
-      const list = targetIsStaged ? staged : unstaged;
+        (activeSection === "staged" && filteredStaged.length > 0) ||
+        (filteredUnstaged.length === 0 && filteredStaged.length > 0);
+      const list = targetIsStaged ? filteredStaged : filteredUnstaged;
       if (list.length === 0) return;
 
       e.preventDefault();
@@ -207,7 +268,74 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeSection, unstaged, staged, selected]);
+  }, [activeSection, filteredUnstaged, filteredStaged, selected]);
+
+  // ArrowUp / ArrowDown navigation across Unstaged & Staged file lists
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        (e.key !== "ArrowDown" && e.key !== "ArrowUp") ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.shiftKey
+      ) {
+        return;
+      }
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = activeEl?.tagName?.toUpperCase();
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        activeEl?.isContentEditable
+      ) {
+        return;
+      }
+      if (abortConfirmOpen || document.querySelector(".fixed.inset-0")) {
+        return;
+      }
+
+      const items: { file: FileStatus; staged: boolean }[] = [
+        ...filteredUnstaged.map((file) => ({ file, staged: false })),
+        ...filteredStaged.map((file) => ({ file, staged: true })),
+      ];
+      if (items.length === 0) return;
+
+      e.preventDefault();
+      const curIdx = selected
+        ? items.findIndex(
+            (it) =>
+              it.staged === selected.staged &&
+              it.file.path === selected.file.path
+          )
+        : -1;
+      let nextIdx: number;
+      if (curIdx < 0) {
+        nextIdx = e.key === "ArrowDown" ? 0 : items.length - 1;
+      } else {
+        nextIdx =
+          e.key === "ArrowDown"
+            ? Math.min(items.length - 1, curIdx + 1)
+            : Math.max(0, curIdx - 1);
+      }
+      const next = items[nextIdx];
+      setSelected({ file: next.file, staged: next.staged });
+      setActiveSection(next.staged ? "staged" : "unstaged");
+      setMultiPaths([next.file.path]);
+      setAnchorPath(next.file.path);
+
+      requestAnimationFrame(() => {
+        const container = next.staged ? stagedRef.current : unstagedRef.current;
+        const row = container?.querySelector<HTMLElement>(
+          `[data-file-row="${CSS.escape(`${next.staged ? "s" : "u"}:${next.file.path}`)}"]`
+        );
+        row?.scrollIntoView({ block: "nearest" });
+      });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [filteredUnstaged, filteredStaged, selected, abortConfirmOpen]);
 
   // Press Delete to discard selected unstaged changes
   useEffect(() => {
@@ -251,7 +379,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
     file: FileStatus,
     isStaged: boolean
   ) => {
-    const list = isStaged ? staged : unstaged;
+    const list = isStaged ? filteredStaged : filteredUnstaged;
     const sec = isStaged ? "staged" : "unstaged";
     setSelected({ file, staged: isStaged });
     setActiveSection(sec);
@@ -843,6 +971,35 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5">
+          {unstaged.length + staged.length > 0 && (
+            <div className="flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-[#e2e8f0] focus-within:border-[#0284c7] w-44 transition-colors">
+              <Search className="w-3 h-3 text-[#94a3b8] shrink-0" />
+              <input
+                type="text"
+                value={fileFilter}
+                onChange={(e) => setFileFilter(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setFileFilter("");
+                    (e.target as HTMLInputElement).blur();
+                  }
+                }}
+                placeholder="筛选变更文件..."
+                className="w-full bg-transparent text-[11px] text-[#0b1c30] placeholder:text-[#94a3b8] outline-none"
+              />
+              {fileFilter && (
+                <button
+                  type="button"
+                  onClick={() => setFileFilter("")}
+                  title="清除筛选"
+                  className="text-[#94a3b8] hover:text-[#475569] cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center bg-white border border-[#e2e8f0] rounded p-0.5">
             <button
               onClick={() => setDiffMode("unified")}
@@ -903,8 +1060,10 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                 <span className="font-semibold text-[12px] text-[#0b1c30]">
                   Unstaged Changes
                 </span>
-                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono font-semibold bg-[#fef3c7] text-[#b45309]">
-                  {unstaged.length}
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-[#fef3c7] text-[#b45309]">
+                  {normalizedFilter
+                    ? `${filteredUnstaged.length}/${unstaged.length}`
+                    : unstaged.length}
                 </span>
               </div>
               <div className="flex items-center gap-1">
@@ -940,24 +1099,28 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto p-1 flex flex-col gap-0.5">
-              {unstaged.length === 0 ? (
+              {filteredUnstaged.length === 0 ? (
                 <div className="flex-1 flex items-center justify-center text-[11px] text-[#94a3b8]">
-                  No unstaged changes
+                  {normalizedFilter && unstaged.length > 0
+                    ? "无匹配的未暂存文件"
+                    : "No unstaged changes"}
                 </div>
               ) : (
-                unstaged.map((file) => {
+                filteredUnstaged.map((file) => {
                   const isPrimary =
                     selected && !selected.staged && selected.file.path === file.path;
                   const isMulti =
                     activeSection === "unstaged" && multiPaths.includes(file.path);
+                  const label = formatFileRowLabel(file);
                   return (
                     <div
                       key={`u:${file.path}`}
+                      data-file-row={`u:${file.path}`}
                       onClick={(e) => handleRowSelect(e, file, false)}
                       onDoubleClick={(e) => {
                         if (!busyPath) handleStage(e, file);
                       }}
-                      title={`${file.path} · Double-click to stage`}
+                      title={`${label.full} · Double-click to stage`}
                       className={`group flex items-center justify-between px-2 py-1 rounded cursor-pointer transition-colors relative select-none ${
                         isMulti
                           ? "bg-[#bae6fd]/75 text-[#0b1c30] font-medium"
@@ -973,29 +1136,47 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                           conflicted={file.conflicted}
                         />
                         <span
-                          title={file.path}
-                          className={`font-mono text-[11px] truncate ${getStatusTextColor(
+                          title={label.full}
+                          className={`font-mono text-[11px] font-medium truncate ${
+                            label.secondary ? "shrink-0 max-w-[65%]" : ""
+                          } ${getStatusTextColor(
                             file.status,
                             file.conflicted
                           )}`}
                         >
-                          {file.path}
+                          {label.primary}
                         </span>
+                        {label.secondary && (
+                          <span
+                            title={label.full}
+                            className={`font-mono text-[10px] truncate min-w-0 ${
+                              isMulti ? "text-[#475569]" : "text-[#94a3b8]"
+                            }`}
+                          >
+                            {label.secondary}
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        {!file.isBinary && (file.additions > 0 || file.deletions > 0) && (
-                          <span className="font-mono text-[10px] mr-1">
-                            {file.additions > 0 && (
-                              <span className="text-[#16a34a] mr-1">
-                                +{file.additions}
-                              </span>
-                            )}
-                            {file.deletions > 0 && (
-                              <span className="text-[#dc2626]">
-                                -{file.deletions}
-                              </span>
-                            )}
+                        {file.isBinary ? (
+                          <span className="font-mono text-[10px] text-[#64748b] mr-1">
+                            BIN
                           </span>
+                        ) : (
+                          (file.additions > 0 || file.deletions > 0) && (
+                            <span className="font-mono text-[10px] mr-1">
+                              {file.additions > 0 && (
+                                <span className="text-[#16a34a] mr-1">
+                                  +{file.additions}
+                                </span>
+                              )}
+                              {file.deletions > 0 && (
+                                <span className="text-[#dc2626]">
+                                  -{file.deletions}
+                                </span>
+                              )}
+                            </span>
+                          )
                         )}
                         {file.conflicted && (
                           <button
@@ -1088,8 +1269,10 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                 <span className="font-semibold text-[12px] text-[#0b1c30]">
                   Staged Changes
                 </span>
-                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono font-semibold bg-[#dcfce7] text-[#15803d]">
-                  {staged.length}
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-[#dcfce7] text-[#15803d]">
+                  {normalizedFilter
+                    ? `${filteredStaged.length}/${staged.length}`
+                    : staged.length}
                 </span>
               </div>
               <div className="flex items-center gap-1">
@@ -1113,24 +1296,28 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto p-1 flex flex-col gap-0.5">
-              {staged.length === 0 ? (
+              {filteredStaged.length === 0 ? (
                 <div className="flex-1 flex items-center justify-center text-[11px] text-[#94a3b8]">
-                  Stage files above to include in commit
+                  {normalizedFilter && staged.length > 0
+                    ? "无匹配的已暂存文件"
+                    : "Stage files above to include in commit"}
                 </div>
               ) : (
-                staged.map((file) => {
+                filteredStaged.map((file) => {
                   const isPrimary =
                     selected && selected.staged && selected.file.path === file.path;
                   const isMulti =
                     activeSection === "staged" && multiPaths.includes(file.path);
+                  const label = formatFileRowLabel(file);
                   return (
                     <div
                       key={`s:${file.path}`}
+                      data-file-row={`s:${file.path}`}
                       onClick={(e) => handleRowSelect(e, file, true)}
                       onDoubleClick={(e) => {
                         if (!busyPath) handleUnstage(e, file);
                       }}
-                      title={`${file.origPath ? `${file.origPath} → ${file.path}` : file.path} · Double-click to unstage`}
+                      title={`${label.full} · Double-click to unstage`}
                       className={`group flex items-center justify-between px-2 py-1 rounded cursor-pointer transition-colors relative select-none ${
                         isMulti
                           ? "bg-[#bae6fd]/75 text-[#0b1c30] font-medium"
@@ -1143,28 +1330,44 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                       <div className="flex items-center gap-1.5 min-w-0 flex-1 pr-1">
                         <StatusBadge status={file.status} />
                         <span
-                          title={file.path}
-                          className={`font-mono text-[11px] truncate ${
-                            file.status === "D" ? "line-through text-[#94a3b8]" : ""
-                          }`}
+                          title={label.full}
+                          className={`font-mono text-[11px] font-medium truncate ${
+                            label.secondary ? "shrink-0 max-w-[65%]" : ""
+                          } ${getStatusTextColor(file.status)}`}
                         >
-                          {file.origPath ? `${file.origPath} → ${file.path}` : file.path}
+                          {label.primary}
                         </span>
+                        {label.secondary && (
+                          <span
+                            title={label.full}
+                            className={`font-mono text-[10px] truncate min-w-0 ${
+                              isMulti ? "text-[#475569]" : "text-[#94a3b8]"
+                            }`}
+                          >
+                            {label.secondary}
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        {!file.isBinary && (file.additions > 0 || file.deletions > 0) && (
-                          <span className="font-mono text-[10px] mr-1">
-                            {file.additions > 0 && (
-                              <span className="text-[#16a34a] mr-1">
-                                +{file.additions}
-                              </span>
-                            )}
-                            {file.deletions > 0 && (
-                              <span className="text-[#dc2626]">
-                                -{file.deletions}
-                              </span>
-                            )}
+                        {file.isBinary ? (
+                          <span className="font-mono text-[10px] text-[#64748b] mr-1">
+                            BIN
                           </span>
+                        ) : (
+                          (file.additions > 0 || file.deletions > 0) && (
+                            <span className="font-mono text-[10px] mr-1">
+                              {file.additions > 0 && (
+                                <span className="text-[#16a34a] mr-1">
+                                  +{file.additions}
+                                </span>
+                              )}
+                              {file.deletions > 0 && (
+                                <span className="text-[#dc2626]">
+                                  -{file.deletions}
+                                </span>
+                              )}
+                            </span>
+                          )
                         )}
                         <button
                           title="Unstage file"
@@ -1569,7 +1772,9 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                     conflicted={selected.file.conflicted}
                   />
                   <span className="font-mono text-[12px] font-semibold text-[#0b1c30] truncate">
-                    {selected.file.path}
+                    {selected.file.origPath
+                      ? `${selected.file.origPath} → ${selected.file.path}`
+                      : selected.file.path}
                   </span>
                   <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-[#f1f5f9] text-[#475569]">
                     {selected.staged ? "Staged" : "Working Tree"}
