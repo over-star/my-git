@@ -134,6 +134,14 @@ func applyConfigKeyValue(id *GitIdentity, k, v string) {
 		id.AutoCRLF = v
 	case "pull.rebase":
 		id.PullRebase = v
+	case "core.filemode":
+		id.FileMode = v
+	case "core.ignorecase":
+		id.IgnoreCase = v
+	case "push.autosetupremote":
+		id.PushAutoSetupRemote = v
+	case "fetch.prune":
+		id.FetchPrune = v
 	case "commit.gpgsign":
 		id.GPGSign = v
 	case "user.signingkey":
@@ -176,6 +184,10 @@ func SaveGitConfig(ctx context.Context, upd GitConfigUpdate) (OpResult, error) {
 		{"user.email", strings.TrimSpace(upd.UserEmail)},
 		{"core.autocrlf", strings.TrimSpace(upd.AutoCRLF)},
 		{"pull.rebase", strings.TrimSpace(upd.PullRebase)},
+		{"core.filemode", strings.TrimSpace(upd.FileMode)},
+		{"core.ignorecase", strings.TrimSpace(upd.IgnoreCase)},
+		{"push.autoSetupRemote", strings.TrimSpace(upd.PushAutoSetupRemote)},
+		{"fetch.prune", strings.TrimSpace(upd.FetchPrune)},
 		{"commit.gpgsign", strings.TrimSpace(upd.GPGSign)},
 		{"user.signingkey", strings.TrimSpace(upd.SigningKey)},
 		{"core.sshCommand", strings.TrimSpace(upd.SSHCommand)},
@@ -402,4 +414,66 @@ func TestSSHConnection(ctx context.Context, repoPath, sshCommand, distro string)
 		Message: "SSH connection succeeded for " + targetURL,
 		Output:  combined,
 	}
+}
+
+// OpenGitConfigFile opens either the repository's .git/config (scope == "local")
+// or the global ~/.gitconfig (Windows or WSL2 distro) in the external editor.
+func OpenGitConfigFile(ctx context.Context, repoPath, scope, distro string) error {
+	if scope == "local" {
+		if strings.TrimSpace(repoPath) == "" {
+			return fmt.Errorf("no repository open for local config")
+		}
+		loc := ParseRepoLocation(repoPath)
+		gitDirOut, _, err := RunGit(ctx, loc, "rev-parse", "--git-common-dir")
+		gitDir := strings.TrimSpace(gitDirOut)
+		if err != nil || gitDir == "" {
+			return OpenInEditor(loc, ".git/config")
+		}
+		if loc.IsWSL {
+			cfgPath := gitDir
+			if !strings.HasPrefix(cfgPath, "/") {
+				cfgPath = strings.TrimRight(loc.LinuxPath, "/") + "/" + cfgPath
+			}
+			cfgPath = strings.TrimRight(cfgPath, "/") + "/config"
+			return OpenInEditor(RepoLocation{
+				IsWSL:     true,
+				Distro:    loc.Distro,
+				LinuxPath: cfgPath,
+			}, "")
+		}
+		if !filepath.IsAbs(gitDir) {
+			gitDir = filepath.Join(loc.Path, gitDir)
+		}
+		return OpenInEditor(RepoLocation{Path: filepath.Join(gitDir, "config")}, "")
+	}
+
+	targetDistro := strings.TrimSpace(distro)
+	if targetDistro == "" && strings.TrimSpace(repoPath) != "" {
+		if parsed := ParseRepoLocation(repoPath); parsed.IsWSL {
+			targetDistro = parsed.Distro
+		}
+	}
+	if targetDistro != "" {
+		cmd := exec.CommandContext(ctx, "wsl.exe", "-d", targetDistro, "-e", "sh", "-c", `printf '%s' "$HOME/.gitconfig"`)
+		hideWindow(cmd)
+		out, err := cmd.Output()
+		if err != nil || strings.TrimSpace(string(out)) == "" {
+			return fmt.Errorf("failed to resolve WSL ~/.gitconfig path")
+		}
+		return OpenInEditor(RepoLocation{
+			IsWSL:     true,
+			Distro:    targetDistro,
+			LinuxPath: strings.TrimSpace(string(out)),
+		}, "")
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	cfgPath := filepath.Join(home, ".gitconfig")
+	if _, statErr := os.Stat(cfgPath); os.IsNotExist(statErr) {
+		_ = os.WriteFile(cfgPath, []byte{}, 0644)
+	}
+	return OpenInEditor(RepoLocation{Path: cfgPath}, "")
 }

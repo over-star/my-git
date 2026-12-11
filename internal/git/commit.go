@@ -201,12 +201,25 @@ func isMissingRevisionErr(stderr string) bool {
 		strings.Contains(low, "ambiguous argument")
 }
 
-func buildCommitLogArgs(format, ref, search string, skip, limit int) []string {
+// CommitHistoryOptions controls ordering and traversal filters for commit history queries.
+type CommitHistoryOptions struct {
+	TopoOrder   bool
+	FirstParent bool
+}
+
+func buildCommitLogArgs(format, ref, search string, skip, limit int, opts CommitHistoryOptions) []string {
+	orderFlag := "--date-order"
+	if opts.TopoOrder {
+		orderFlag = "--topo-order"
+	}
 	args := []string{
 		"log",
-		"--date-order",
+		orderFlag,
 		"--decorate=full",
 		fmt.Sprintf("--format=%s", format),
+	}
+	if opts.FirstParent && ref != "" && ref != "__ALL__" {
+		args = append(args, "--first-parent")
 	}
 	if search == "" {
 		if skip > 0 {
@@ -234,6 +247,11 @@ func buildCommitLogArgs(format, ref, search string, skip, limit int) []string {
 // GetCommitHistory returns commits with parent hashes and ref badges.
 // When limit <= 0, all matching commits are returned without pagination cap.
 func GetCommitHistory(ctx context.Context, loc RepoLocation, branch string, search string, skip int, limit int) (CommitPage, error) {
+	return GetCommitHistoryWithOptions(ctx, loc, branch, search, skip, limit, CommitHistoryOptions{})
+}
+
+// GetCommitHistoryWithOptions returns commits with optional topo-order and first-parent traversal flags.
+func GetCommitHistoryWithOptions(ctx context.Context, loc RepoLocation, branch string, search string, skip int, limit int, opts CommitHistoryOptions) (CommitPage, error) {
 	if skip < 0 {
 		skip = 0
 	}
@@ -243,13 +261,13 @@ func GetCommitHistory(ctx context.Context, loc RepoLocation, branch string, sear
 	format := "%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%ct%x1f%D%x1f%s%x1f%b"
 	b := strings.TrimSpace(branch)
 	q := strings.TrimSpace(search)
-	args := buildCommitLogArgs(format, b, q, skip, limit)
+	args := buildCommitLogArgs(format, b, q, skip, limit, opts)
 
 	stdout, stderr, err := RunGit(ctx, loc, args...)
 	if err != nil && b != "" && b != "__ALL__" && isMissingRevisionErr(stderr) {
 		// Stale or deleted branch/tag ref (e.g. deleted externally or during tab switch); fall back to --all.
 		if _, _, rerr := RunGit(ctx, loc, "rev-parse", "--verify", "--quiet", b+"^{commit}"); rerr != nil {
-			args = buildCommitLogArgs(format, "__ALL__", q, skip, limit)
+			args = buildCommitLogArgs(format, "__ALL__", q, skip, limit, CommitHistoryOptions{TopoOrder: opts.TopoOrder})
 			stdout, stderr, err = RunGit(ctx, loc, args...)
 		}
 	}

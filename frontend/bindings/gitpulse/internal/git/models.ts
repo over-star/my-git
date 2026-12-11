@@ -247,6 +247,10 @@ export interface GitConfigUpdate {
     "defaultBranch": string;
     "autoCrlf": string;
     "pullRebase": string;
+    "fileMode": string;
+    "ignoreCase": string;
+    "pushAutoSetupRemote": string;
+    "fetchPrune": string;
     "gpgSign": string;
     "signingKey": string;
     "sshCommand": string;
@@ -261,6 +265,10 @@ export interface GitIdentity {
     "defaultBranch": string;
     "autoCrlf": string;
     "pullRebase": string;
+    "fileMode": string;
+    "ignoreCase": string;
+    "pushAutoSetupRemote": string;
+    "fetchPrune": string;
 
     /**
      * "", "true", "false"

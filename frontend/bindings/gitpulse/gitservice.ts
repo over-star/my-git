@@ -127,6 +127,10 @@ export function GetCommitHistory(repoPath: string, branch: string, search: strin
     return $Call.ByID(940359990, repoPath, branch, search, skip, limit);
 }
 
+export function GetCommitHistoryWithOptions(repoPath: string, branch: string, search: string, skip: number, limit: number, topoOrder: boolean, firstParent: boolean): $CancellablePromise<git$0.CommitPage> {
+    return $Call.ByID(361018652, repoPath, branch, search, skip, limit, topoOrder, firstParent);
+}
+
 export function GetCommitTree(repoPath: string, hash: string): $CancellablePromise<git$0.CommitTreeEntry[] | null> {
     return $Call.ByID(2309545346, repoPath, hash);
 }
@@ -227,6 +231,10 @@ export function MinimizeWindow(): $CancellablePromise<void> {
     return $Call.ByID(4193525717);
 }
 
+export function OpenGitConfigFile(repoPath: string, scope: string, distro: string): $CancellablePromise<void> {
+    return $Call.ByID(69518051, repoPath, scope, distro);
+}
+
 export function OpenInEditor(repoPath: string, relPath: string): $CancellablePromise<void> {
     return $Call.ByID(3366391691, repoPath, relPath);
 }
@@ -281,6 +289,10 @@ export function RebaseBranch(repoPath: string, ontoBranch: string): $Cancellable
 
 export function RemoveRecentRepo(repoPath: string): $CancellablePromise<git$0.RecentRepo[] | null> {
     return $Call.ByID(1638322250, repoPath);
+}
+
+export function RemoveRemote(repoPath: string, name: string): $CancellablePromise<git$0.OpResult> {
+    return $Call.ByID(2331660635, repoPath, name);
 }
 
 export function RemoveWorktree(repoPath: string, worktreePath: string, force: boolean): $CancellablePromise<git$0.OpResult> {

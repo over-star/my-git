@@ -478,6 +478,28 @@ func SetRemoteURL(ctx context.Context, loc RepoLocation, name, newURL string) (O
 	}, nil
 }
 
+// RemoveRemote removes an existing configured remote by name.
+func RemoveRemote(ctx context.Context, loc RepoLocation, name string) (OpResult, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return OpResult{Success: false, Message: "Remote name is required"}, nil
+	}
+	stdout, stderr, err := RunGitOp(ctx, loc, "remote", "remove", name)
+	combined := strings.TrimSpace(stdout + "\n" + stderr)
+	if err != nil {
+		return OpResult{
+			Success: false,
+			Message: firstNonEmpty(strings.TrimSpace(stderr), strings.TrimSpace(stdout), err.Error()),
+			Output:  combined,
+		}, nil
+	}
+	return OpResult{
+		Success: true,
+		Message: fmt.Sprintf("Removed remote %s", name),
+		Output:  combined,
+	}, nil
+}
+
 // CloneRepo executes git clone --progress and streams progress events via callback.
 func CloneRepo(ctx context.Context, cloneID, repoURL, targetParent, folderName string, onProgress func(CloneProgressEvent)) (RepoLocation, error) {
 	repoURL = strings.TrimSpace(repoURL)

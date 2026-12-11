@@ -206,6 +206,7 @@ export function App() {
   );
   const [focusCommitSignal, setFocusCommitSignal] = useState<{
     sha: string;
+    refName?: string;
     nonce: number;
   } | null>(null);
 
@@ -261,6 +262,7 @@ export function App() {
   });
   const [renameBranchTarget, setRenameBranchTarget] = useState<string | null>(null);
   const [deleteBranchTarget, setDeleteBranchTarget] = useState<string | null>(null);
+  const [deletingBranch, setDeletingBranch] = useState(false);
   const [deleteRemoteTarget, setDeleteRemoteTarget] = useState<string | null>(null);
   const [deletingRemote, setDeletingRemote] = useState(false);
   const [checkoutConflict, setCheckoutConflict] = useState<{
@@ -1668,26 +1670,70 @@ export function App() {
     }
   };
 
-  const handleDeleteBranch = async (name: string, force: boolean) => {
+  const handleDeleteBranch = async (
+    name: string,
+    force: boolean,
+    deleteRemoteBranch?: string
+  ) => {
     if (!activeRepo) return;
-    setDeleteBranchTarget(null);
+    setDeletingBranch(true);
     try {
       const res = await GitService.DeleteBranch(activeRepo.path, name, force);
-      if (res.success) {
-        notify("success", res.message);
-        const full = `refs/heads/${name}`;
-        if (historyBranch === name || historyBranch === full) {
-          setHistoryBranch("__ALL__");
-        }
-        if (lastBranchRef === name || lastBranchRef === full) {
-          setLastBranchRef("");
-        }
-        await refreshRepo(activeRepo.path);
-      } else {
+      if (!res.success) {
+        setDeleteBranchTarget(null);
         notify("error", res.message);
+        return;
       }
+
+      const fullLocal = `refs/heads/${name}`;
+      if (historyBranch === name || historyBranch === fullLocal) {
+        setHistoryBranch("__ALL__");
+      }
+      if (lastBranchRef === name || lastBranchRef === fullLocal) {
+        setLastBranchRef("");
+      }
+
+      if (deleteRemoteBranch) {
+        const remRes = await GitService.DeleteRemoteBranch(
+          activeRepo.path,
+          deleteRemoteBranch
+        );
+        setDeleteBranchTarget(null);
+        if (remRes.success) {
+          notify(
+            "success",
+            `Deleted local branch ${name} and remote ${deleteRemoteBranch}`
+          );
+          const fullRem = `refs/remotes/${deleteRemoteBranch}`;
+          if (
+            historyBranch === deleteRemoteBranch ||
+            historyBranch === fullRem
+          ) {
+            setHistoryBranch("__ALL__");
+          }
+          if (
+            lastBranchRef === deleteRemoteBranch ||
+            lastBranchRef === fullRem
+          ) {
+            setLastBranchRef("");
+          }
+        } else {
+          notify(
+            "error",
+            `Deleted local branch ${name}, but failed to delete remote ${deleteRemoteBranch}: ${remRes.message}`
+          );
+        }
+      } else {
+        setDeleteBranchTarget(null);
+        notify("success", res.message);
+      }
+
+      await refreshRepo(activeRepo.path);
     } catch (err) {
+      setDeleteBranchTarget(null);
       notify("error", String(err));
+    } finally {
+      setDeletingBranch(false);
     }
   };
 
@@ -3153,12 +3199,20 @@ export function App() {
                 } else if (effectiveScope === "all") {
                   setHistoryBranch("__ALL__");
                   if (focusSha) {
-                    setFocusCommitSignal({ sha: focusSha, nonce: Date.now() });
+                    setFocusCommitSignal({
+                      sha: focusSha,
+                      refName,
+                      nonce: Date.now(),
+                    });
                   }
                 } else {
                   setHistoryBranch(refName);
                   if (focusSha) {
-                    setFocusCommitSignal({ sha: focusSha, nonce: Date.now() });
+                    setFocusCommitSignal({
+                      sha: focusSha,
+                      refName,
+                      nonce: Date.now(),
+                    });
                   }
                 }
                 setView("history");
@@ -3522,7 +3576,41 @@ export function App() {
 
       <DeleteBranchModal
         branchName={deleteBranchTarget}
-        onCancel={() => setDeleteBranchTarget(null)}
+        remoteBranch={(() => {
+          if (!deleteBranchTarget) return null;
+          const isProtectedMain = (rem: string) => {
+            const idx = rem.indexOf("/");
+            const short = idx >= 0 ? rem.slice(idx + 1) : rem;
+            return short === "main";
+          };
+          const local = branches.find(
+            (b) => !b.isRemote && b.name === deleteBranchTarget
+          );
+          if (
+            local?.upstream &&
+            !isProtectedMain(local.upstream) &&
+            branches.some((b) => b.isRemote && b.name === local.upstream)
+          ) {
+            return local.upstream;
+          }
+          const matchingRemote =
+            branches.find(
+              (b) => b.isRemote && b.name === `origin/${deleteBranchTarget}`
+            ) ??
+            branches.find((b) => {
+              if (!b.isRemote) return false;
+              const idx = b.name.indexOf("/");
+              return idx > 0 && b.name.slice(idx + 1) === deleteBranchTarget;
+            });
+          if (matchingRemote && !isProtectedMain(matchingRemote.name)) {
+            return matchingRemote.name;
+          }
+          return null;
+        })()}
+        busy={deletingBranch}
+        onCancel={() => {
+          if (!deletingBranch) setDeleteBranchTarget(null);
+        }}
         onConfirm={handleDeleteBranch}
       />
 

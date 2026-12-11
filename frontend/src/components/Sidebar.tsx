@@ -371,7 +371,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     !!selectedBranch &&
     !selectedBranch.isRemote &&
     Boolean(selectedBranch.upstream) &&
-    !isMainBranchName(selectedBranch.upstream, true);
+    !isMainBranchName(selectedBranch.upstream, true) &&
+    branches.some((b) => b.isRemote && b.name === selectedBranch.upstream);
 
   const pinnedSet = useMemo(() => new Set(pinnedBranches), [pinnedBranches]);
   const branchByFullName = useMemo(
@@ -1369,7 +1370,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-[#dc2626] hover:bg-[#fef2f2] cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>Delete Local Branch...</span>
+              <span>Delete Branch...</span>
             </button>
           )}
 

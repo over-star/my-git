@@ -318,6 +318,23 @@ func (s *GitService) GetCommitHistory(repoPath, branch, search string, skip, lim
 	return git.GetCommitHistory(ctx, git.ParseRepoLocation(repoPath), branch, search, skip, limit)
 }
 
+func (s *GitService) GetCommitHistoryWithOptions(repoPath, branch, search string, skip, limit int, topoOrder, firstParent bool) (git.CommitPage, error) {
+	ctx, cancel := s.longCtx()
+	defer cancel()
+	return git.GetCommitHistoryWithOptions(
+		ctx,
+		git.ParseRepoLocation(repoPath),
+		branch,
+		search,
+		skip,
+		limit,
+		git.CommitHistoryOptions{
+			TopoOrder:   topoOrder,
+			FirstParent: firstParent,
+		},
+	)
+}
+
 func (s *GitService) GetCommitDetail(repoPath, hash string) (git.CommitDetail, error) {
 	ctx, cancel := s.ctx()
 	defer cancel()
@@ -635,6 +652,18 @@ func (s *GitService) SetRemoteURL(repoPath, name, newURL string) (git.OpResult, 
 	ctx, cancel := s.opCtx()
 	defer cancel()
 	return git.SetRemoteURL(ctx, git.ParseRepoLocation(repoPath), name, newURL)
+}
+
+func (s *GitService) RemoveRemote(repoPath, name string) (git.OpResult, error) {
+	ctx, cancel := s.opCtx()
+	defer cancel()
+	return git.RemoveRemote(ctx, git.ParseRepoLocation(repoPath), name)
+}
+
+func (s *GitService) OpenGitConfigFile(repoPath, scope, distro string) error {
+	ctx, cancel := s.ctx()
+	defer cancel()
+	return git.OpenGitConfigFile(ctx, repoPath, scope, distro)
 }
 
 func (s *GitService) SetBranchUpstream(repoPath, localBranch, remoteName, remoteBranch string) (git.OpResult, error) {

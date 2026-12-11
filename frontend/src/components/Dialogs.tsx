@@ -234,13 +234,17 @@ export const RenameBranchModal: React.FC<{
 
 export const DeleteBranchModal: React.FC<{
   branchName: string | null;
+  remoteBranch?: string | null;
+  busy?: boolean;
   onCancel: () => void;
-  onConfirm: (name: string, force: boolean) => void;
-}> = ({ branchName, onCancel, onConfirm }) => {
+  onConfirm: (name: string, force: boolean, deleteRemote?: string) => void;
+}> = ({ branchName, remoteBranch, busy, onCancel, onConfirm }) => {
   const [force, setForce] = useState(false);
+  const [alsoDeleteRemote, setAlsoDeleteRemote] = useState(false);
   React.useEffect(() => {
     setForce(false);
-  }, [branchName]);
+    setAlsoDeleteRemote(false);
+  }, [branchName, remoteBranch]);
 
   if (!branchName) return null;
 
@@ -249,32 +253,78 @@ export const DeleteBranchModal: React.FC<{
       <div className="w-full max-w-md bg-white border border-[#cbd5e1] rounded-xl shadow-xl p-4 flex flex-col gap-3">
         <div className="flex items-center gap-2 text-sm font-semibold text-[#0b1c30]">
           <Trash2 className="w-4 h-4 text-[#dc2626]" />
-          Delete Local Branch
+          Delete Branch
         </div>
         <p className="text-xs text-[#475569]">
-          Delete local branch <code className="px-1 py-0.5 rounded bg-[#f1f5f9] font-mono text-[#0b1c30]">{branchName}</code>?
+          Delete local branch{" "}
+          <code className="px-1 py-0.5 rounded bg-[#f1f5f9] font-mono text-[#0b1c30]">
+            {branchName}
+          </code>
+          ?
         </p>
-        <label className="flex items-center gap-2 text-xs text-[#dc2626] cursor-pointer">
-          <input
-            type="checkbox"
-            checked={force}
-            onChange={(e) => setForce(e.target.checked)}
-            className="accent-[#dc2626]"
-          />
-          Force delete (-D) even if not fully merged
-        </label>
+
+        <div className="flex flex-col gap-2">
+          <label className="flex items-center gap-2 text-xs text-[#334155] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={force}
+              disabled={busy}
+              onChange={(e) => setForce(e.target.checked)}
+              className="accent-[#dc2626]"
+            />
+            <span>Force delete local (-D) even if not fully merged</span>
+          </label>
+
+          {remoteBranch && (
+            <div className="rounded-lg border border-[#fecaca] bg-[#fef2f2]/70 p-2.5 flex flex-col gap-1">
+              <label className="flex items-start gap-2 text-xs text-[#991b1b] font-medium cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={alsoDeleteRemote}
+                  disabled={busy}
+                  onChange={(e) => setAlsoDeleteRemote(e.target.checked)}
+                  className="mt-0.5 accent-[#dc2626]"
+                />
+                <span className="break-all">
+                  Also delete remote branch{" "}
+                  <code className="px-1 py-0.5 rounded bg-white/80 border border-[#fecaca] font-mono text-[11px] text-[#991b1b]">
+                    {remoteBranch}
+                  </code>
+                </span>
+              </label>
+              {alsoDeleteRemote && (
+                <p className="pl-5 text-[11px] text-[#b91c1c]/85">
+                  Will run <code className="font-mono">git push --delete</code> and permanently remove the remote branch for all collaborators.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
         <div className="flex justify-end gap-2 pt-1">
           <button
             onClick={onCancel}
-            className="px-3 py-1.5 rounded bg-white border border-[#e2e8f0] text-xs font-medium cursor-pointer"
+            disabled={busy}
+            className="px-3 py-1.5 rounded bg-white border border-[#e2e8f0] hover:bg-[#f8fafc] text-xs font-medium text-[#334155] disabled:opacity-50 cursor-pointer"
           >
             Cancel
           </button>
           <button
-            onClick={() => onConfirm(branchName, force)}
-            className="px-3 py-1.5 rounded bg-[#dc2626] hover:bg-[#b91c1c] text-white text-xs font-medium cursor-pointer"
+            onClick={() =>
+              onConfirm(
+                branchName,
+                force,
+                alsoDeleteRemote && remoteBranch ? remoteBranch : undefined
+              )
+            }
+            disabled={busy}
+            className="px-3 py-1.5 rounded bg-[#dc2626] hover:bg-[#b91c1c] text-white text-xs font-medium disabled:opacity-50 cursor-pointer"
           >
-            Delete ({force ? "-D" : "-d"})
+            {busy
+              ? "Deleting..."
+              : alsoDeleteRemote && remoteBranch
+              ? "Delete Local & Remote"
+              : `Delete Local (${force ? "-D" : "-d"})`}
           </button>
         </div>
       </div>

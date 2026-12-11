@@ -1410,3 +1410,127 @@ func TestGetCommitHistoryLoadAllWithZeroLimit(t *testing.T) {
 	}
 }
 
+func TestGetCommitHistoryWithOptions(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	loc := RepoLocation{Path: dir}
+
+	run := func(args ...string) {
+		t.Helper()
+		if _, stderr, err := RunGit(ctx, loc, args...); err != nil {
+			t.Fatalf("git %v failed: %s (%v)", args, stderr, err)
+		}
+	}
+
+	run("init", "-b", "main")
+	run("config", "user.name", "Tester")
+	run("config", "user.email", "tester@example.com")
+
+	if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "base.txt")
+	run("commit", "-m", "base commit")
+
+	// Create feature branch with a commit
+	run("checkout", "-b", "feat")
+	if err := os.WriteFile(filepath.Join(dir, "feat.txt"), []byte("feat\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "feat.txt")
+	run("commit", "-m", "feature commit")
+
+	// Merge feature branch into main with --no-ff
+	run("checkout", "main")
+	if err := os.WriteFile(filepath.Join(dir, "main.txt"), []byte("main\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "main.txt")
+	run("commit", "-m", "main commit")
+	run("merge", "--no-ff", "feat", "-m", "merge feat into main")
+
+	// Normal single-branch history includes feature commit (4 commits total)
+	fullMain, err := GetCommitHistoryWithOptions(ctx, loc, "refs/heads/main", "", 0, 20, CommitHistoryOptions{})
+	if err != nil {
+		t.Fatalf("full main history failed: %v", err)
+	}
+	if len(fullMain.Commits) != 4 {
+		t.Fatalf("expected 4 commits on main, got %d", len(fullMain.Commits))
+	}
+
+	// First-parent hides the merged side branch commit (3 commits: merge, main, base)
+	firstParentMain, err := GetCommitHistoryWithOptions(ctx, loc, "refs/heads/main", "", 0, 20, CommitHistoryOptions{FirstParent: true})
+	if err != nil {
+		t.Fatalf("first-parent history failed: %v", err)
+	}
+	if len(firstParentMain.Commits) != 3 {
+		t.Fatalf("expected 3 first-parent commits on main, got %d", len(firstParentMain.Commits))
+	}
+	for _, c := range firstParentMain.Commits {
+		if c.Subject == "feature commit" {
+			t.Fatalf("first-parent should exclude merged side-branch commit")
+		}
+	}
+
+	// Topo-order returns all 4 commits cleanly
+	topoAll, err := GetCommitHistoryWithOptions(ctx, loc, "__ALL__", "", 0, 20, CommitHistoryOptions{TopoOrder: true})
+	if err != nil {
+		t.Fatalf("topo-order history failed: %v", err)
+	}
+	if len(topoAll.Commits) != 4 {
+		t.Fatalf("expected 4 commits in topo-order, got %d", len(topoAll.Commits))
+	}
+}
+
+func TestSaveAndReadExtendedGitConfigAndRemoveRemote(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	loc := RepoLocation{Path: dir}
+
+	if _, stderr, err := RunGit(ctx, loc, "init", "-b", "main"); err != nil {
+		t.Fatalf("git init failed: %s (%v)", stderr, err)
+	}
+
+	res, err := SaveGitConfig(ctx, GitConfigUpdate{
+		RepoPath:            dir,
+		Scope:               "local",
+		UserName:            "Config Tester",
+		UserEmail:           "cfg@example.com",
+		FileMode:            "false",
+		IgnoreCase:          "false",
+		PushAutoSetupRemote: "true",
+		FetchPrune:          "true",
+	})
+	if err != nil || !res.Success {
+		t.Fatalf("SaveGitConfig failed: %+v err=%v", res, err)
+	}
+
+	bundle, err := GetGitConfig(ctx, dir, "")
+	if err != nil {
+		t.Fatalf("GetGitConfig failed: %v", err)
+	}
+	if bundle.Local.FileMode != "false" ||
+		bundle.Local.IgnoreCase != "false" ||
+		bundle.Local.PushAutoSetupRemote != "true" ||
+		bundle.Local.FetchPrune != "true" {
+		t.Fatalf("unexpected extended local config: %+v", bundle.Local)
+	}
+
+	// Add and remove a remote
+	if r, err := SetRemoteURL(ctx, loc, "upstream", "https://example.com/org/repo.git"); err != nil || !r.Success {
+		t.Fatalf("SetRemoteURL failed: %+v err=%v", r, err)
+	}
+	rems, err := ListRemotes(ctx, loc)
+	if err != nil || len(rems) != 1 || rems[0].Name != "upstream" {
+		t.Fatalf("expected 1 remote upstream, got %+v err=%v", rems, err)
+	}
+	if r, err := RemoveRemote(ctx, loc, "upstream"); err != nil || !r.Success {
+		t.Fatalf("RemoveRemote failed: %+v err=%v", r, err)
+	}
+	remsAfter, err := ListRemotes(ctx, loc)
+	if err != nil || len(remsAfter) != 0 {
+		t.Fatalf("expected 0 remotes after removal, got %+v err=%v", remsAfter, err)
+	}
+}
+
+

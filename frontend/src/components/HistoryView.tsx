@@ -3,6 +3,10 @@ import {
   Search,
   GitBranch,
   GitCommitHorizontal,
+  GitMerge,
+  Cloud,
+  Crosshair,
+  Clock,
   Copy,
   Columns2,
   AlignJustify,
@@ -30,7 +34,7 @@ import type {
   TagInfo,
 } from "../../bindings/gitpulse/internal/git/models";
 import { GitService } from "../../bindings/gitpulse";
-import { computeCommitGraph } from "../utils/dag";
+import { computeCommitGraph, groupCommitRefs } from "../utils/dag";
 import { DiffViewer } from "./DiffViewer";
 import { StatusBadge, formatBytes } from "./StatusBadge";
 import { SplitHandle } from "./SplitHandle";
@@ -43,7 +47,7 @@ interface HistoryViewProps {
   stashes?: StashItem[];
   selectedBranch: string;
   onSelectBranch: (branch: string) => void;
-  focusCommitSignal?: { sha: string; nonce: number } | null;
+  focusCommitSignal?: { sha: string; refName?: string; nonce: number } | null;
   refreshKey: number;
   externalSearch?: string;
   defaultIgnoreWhitespace?: boolean;
@@ -115,9 +119,15 @@ function buildFileTree<T extends { path: string }>(items: T[]): TreeNode<T>[] {
   return root.children;
 }
 
-const ROW_HEIGHT = 26;
-const LANE_SPACING = 10;
+const ROW_HEIGHT = 28;
+const LANE_SPACING = 14;
+const GRAPH_PAD_LEFT = 12;
+const GRAPH_COL_MIN = 68;
+const GRAPH_COL_AUTO_MAX = 220;
+const GRAPH_COL_DRAG_MAX = 320;
 const HISTORY_PAGE_SIZE = 500;
+const AUTO_LOCATE_CHUNK = 2000;
+const AUTO_LOCATE_MAX = 10000;
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
   repo,
@@ -143,12 +153,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 }) => {
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [topoOrder, setTopoOrder] = useState(false);
+  const [firstParent, setFirstParent] = useState(false);
+  const [customGraphColWidth, setCustomGraphColWidth] = useState<number | null>(
+    null
+  );
+  const graphDragRef = useRef<{ startX: number; startWidth: number } | null>(
+    null
+  );
 
   const [commits, setCommits] = useState<CommitItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [locatingCommit, setLocatingCommit] = useState(false);
   const [manualRefreshTick, setManualRefreshTick] = useState(0);
+  const locateRunIdRef = useRef(0);
 
   const [selectedHash, setSelectedHash] = useState<string | null>(null);
   const [detail, setDetail] = useState<CommitDetail | null>(null);
@@ -228,21 +248,26 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     return () => clearTimeout(t);
   }, [searchInput]);
 
-  // Load commits (paginated) when repo, branch, search, or refreshKey changes;
+  const effectiveFirstParent =
+    firstParent && selectedBranch !== "" && selectedBranch !== "__ALL__";
+
+  // Load commits (paginated) when repo, branch, search, order, firstParent, or refreshKey changes;
   // preserve selected commit across background refreshes.
   useEffect(() => {
     let cancelled = false;
-    const queryKey = `${repo.path}\0${selectedBranch}\0${debouncedSearch}`;
+    const queryKey = `${repo.path}\0${selectedBranch}\0${debouncedSearch}\0${topoOrder ? "topo" : "date"}\0${effectiveFirstParent ? "fp" : "all"}`;
     const isQueryChanged = prevQueryKeyRef.current !== queryKey;
     prevQueryKeyRef.current = queryKey;
 
     setLoading(true);
-    GitService.GetCommitHistory(
+    GitService.GetCommitHistoryWithOptions(
       repo.path,
       selectedBranch,
       debouncedSearch,
       0,
-      HISTORY_PAGE_SIZE
+      HISTORY_PAGE_SIZE,
+      topoOrder,
+      effectiveFirstParent
     )
       .then((page) => {
         if (cancelled) return;
@@ -274,19 +299,29 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [repo.path, selectedBranch, debouncedSearch, refreshKey, manualRefreshTick]);
+  }, [
+    repo.path,
+    selectedBranch,
+    debouncedSearch,
+    topoOrder,
+    effectiveFirstParent,
+    refreshKey,
+    manualRefreshTick,
+  ]);
 
-  const loadMoreCommits = async () => {
+  const loadMoreCommits = async (limit = HISTORY_PAGE_SIZE) => {
     if (loading || loadingMore || !hasMore) return;
-    const expectedQueryKey = `${repo.path}\0${selectedBranch}\0${debouncedSearch}`;
+    const expectedQueryKey = `${repo.path}\0${selectedBranch}\0${debouncedSearch}\0${topoOrder ? "topo" : "date"}\0${effectiveFirstParent ? "fp" : "all"}`;
     setLoadingMore(true);
     try {
-      const page = await GitService.GetCommitHistory(
+      const page = await GitService.GetCommitHistoryWithOptions(
         repo.path,
         selectedBranch,
         debouncedSearch,
         commits.length,
-        HISTORY_PAGE_SIZE
+        limit,
+        topoOrder,
+        effectiveFirstParent
       );
       if (loadedQueryKeyRef.current !== expectedQueryKey) return;
       const next = page.commits ?? [];
@@ -311,9 +346,126 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     }
   };
 
+  const scrollRowIntoView = (idx: number, hash: string) => {
+    setSelectedHash(hash);
+    const applyScroll = () => {
+      if (!listRef.current) return;
+      const targetTop = Math.max(0, idx * ROW_HEIGHT - viewportHeight / 3);
+      listRef.current.scrollTo({ top: targetTop, behavior: "smooth" });
+    };
+    requestAnimationFrame(applyScroll);
+  };
+
+  const scrollToCommit = async (
+    sha: string,
+    opts?: { refName?: string; notFoundMsg?: string }
+  ) => {
+    const matchesSha = (c: CommitItem) =>
+      c.hash === sha || c.hash.startsWith(sha) || c.shortHash === sha;
+
+    const existingIdx = commits.findIndex(matchesSha);
+    if (existingIdx >= 0) {
+      scrollRowIntoView(existingIdx, commits[existingIdx].hash);
+      return true;
+    }
+
+    // If more commits exist on the backend, auto-load pages until the target commit is found (capped for huge repos)
+    if (hasMore) {
+      const runId = ++locateRunIdRef.current;
+      const expectedQueryKey = `${repo.path}\0${selectedBranch}\0${debouncedSearch}\0${topoOrder ? "topo" : "date"}\0${effectiveFirstParent ? "fp" : "all"}`;
+      setLocatingCommit(true);
+      setLoadingMore(true);
+      try {
+        const merged = [...commits];
+        const seen = new Set(merged.map((c) => c.hash));
+        let more: boolean = hasMore;
+        let foundIdx = -1;
+
+        while (more && merged.length < AUTO_LOCATE_MAX) {
+          if (
+            locateRunIdRef.current !== runId ||
+            loadedQueryKeyRef.current !== expectedQueryKey
+          ) {
+            return false;
+          }
+          const remainingBudget = AUTO_LOCATE_MAX - merged.length;
+          const batchSize = Math.min(AUTO_LOCATE_CHUNK, remainingBudget);
+          const page = await GitService.GetCommitHistoryWithOptions(
+            repo.path,
+            selectedBranch,
+            debouncedSearch,
+            merged.length,
+            batchSize,
+            topoOrder,
+            effectiveFirstParent
+          );
+          if (
+            locateRunIdRef.current !== runId ||
+            loadedQueryKeyRef.current !== expectedQueryKey
+          ) {
+            return false;
+          }
+          const next = page.commits ?? [];
+          more = Boolean(page.hasMore);
+          if (next.length === 0) {
+            more = false;
+            break;
+          }
+          for (const item of next) {
+            if (!seen.has(item.hash)) {
+              seen.add(item.hash);
+              merged.push(item);
+              if (foundIdx < 0 && matchesSha(item)) {
+                foundIdx = merged.length - 1;
+              }
+            }
+          }
+          if (foundIdx >= 0) {
+            break;
+          }
+        }
+
+        setCommits(merged);
+        setHasMore(more);
+
+        if (foundIdx >= 0) {
+          scrollRowIntoView(foundIdx, merged[foundIdx].hash);
+          return true;
+        }
+      } catch (err) {
+        onNotify("error", `Failed to locate commit: ${err}`);
+        return false;
+      } finally {
+        if (locateRunIdRef.current === runId) {
+          setLocatingCommit(false);
+          setLoadingMore(false);
+        }
+      }
+    }
+
+    // Fallback: if user clicked a branch in All Branches mode and it's beyond AUTO_LOCATE_MAX, switch to that branch directly
+    if (opts?.refName && selectedBranch === "__ALL__") {
+      const shortRef = opts.refName
+        .replace(/^refs\/heads\//, "")
+        .replace(/^refs\/remotes\//, "")
+        .replace(/^refs\/tags\//, "");
+      onSelectBranch(opts.refName);
+      onNotify(
+        "info",
+        `已自动切换到 ${shortRef} 分支视图（该提交超出前 ${AUTO_LOCATE_MAX} 条全局历史）`
+      );
+      return true;
+    }
+
+    if (opts?.notFoundMsg) {
+      onNotify("info", opts.notFoundMsg);
+    }
+    return false;
+  };
+
   // Focus and scroll to a specific commit once per signal (e.g. clicking a branch in All Commits mode)
   useEffect(() => {
-    const queryKey = `${repo.path}\0${selectedBranch}\0${debouncedSearch}`;
+    const queryKey = `${repo.path}\0${selectedBranch}\0${debouncedSearch}\0${topoOrder ? "topo" : "date"}\0${effectiveFirstParent ? "fp" : "all"}`;
     if (
       !focusCommitSignal?.sha ||
       loading ||
@@ -327,15 +479,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     }
     lastHandledFocusNonceRef.current = focusCommitSignal.nonce;
     const focusSha = focusCommitSignal.sha;
-    const idx = commits.findIndex(
-      (c) => c.hash.startsWith(focusSha) || c.shortHash === focusSha
-    );
-    if (idx < 0) return;
-    setSelectedHash(commits[idx].hash);
-    if (listRef.current) {
-      const targetTop = Math.max(0, idx * ROW_HEIGHT - viewportHeight / 3);
-      listRef.current.scrollTo({ top: targetTop, behavior: "smooth" });
-    }
+    void scrollToCommit(focusSha, {
+      refName: focusCommitSignal.refName,
+      notFoundMsg: `未在当前历史中找到提交 ${focusSha.slice(0, 7)}`,
+    });
   }, [
     focusCommitSignal,
     commits,
@@ -343,6 +490,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     repo.path,
     selectedBranch,
     debouncedSearch,
+    topoOrder,
+    effectiveFirstParent,
     viewportHeight,
   ]);
 
@@ -467,14 +616,47 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     () => computeCommitGraph(commits, { isFiltered: isSearchFiltered }),
     [commits, isSearchFiltered]
   );
-  const maxLanes = useMemo(() => {
-    let m = 2;
-    for (const r of graphRows) {
-      if (r.maxLanes > m) m = r.maxLanes;
+
+  const headCommitHash = useMemo(() => {
+    const found = commits.find((c) =>
+      (c.refs ?? []).some((r) => r.type === "head")
+    );
+    return found?.hash ?? null;
+  }, [commits]);
+
+  const childrenByHash = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const c of commits) {
+      for (const p of c.parents ?? []) {
+        const arr = map.get(p);
+        if (arr) {
+          arr.push(c.hash);
+        } else {
+          map.set(p, [c.hash]);
+        }
+      }
     }
-    return Math.min(m, 24);
-  }, [graphRows]);
-  const graphColWidth = Math.max(58, maxLanes * LANE_SPACING + 14);
+    return map;
+  }, [commits]);
+
+  const selectedRelation = useMemo(() => {
+    const parentMap = new Map<string, number>();
+    const childSet = new Set<string>();
+    if (!selectedHash) {
+      return { parentMap, childSet, isSelectedMerge: false };
+    }
+    const sel = commits.find((c) => c.hash === selectedHash);
+    const parents = sel?.parents ?? [];
+    parents.forEach((p, i) => parentMap.set(p, i));
+    for (const ch of childrenByHash.get(selectedHash) ?? []) {
+      childSet.add(ch);
+    }
+    return {
+      parentMap,
+      childSet,
+      isSelectedMerge: parents.length >= 2,
+    };
+  }, [commits, selectedHash, childrenByHash]);
 
   const overscan = 12;
   const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - overscan);
@@ -482,6 +664,45 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     commits.length,
     Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + overscan
   );
+
+  // Compute smart auto Graph column width from the visible window (+/- 40 rows)
+  // so an ancient deep-history merge doesn't leave huge blank space at the top.
+  const autoGraphColWidth = useMemo(() => {
+    const winStart = Math.max(0, startIdx - 40);
+    const winEnd = Math.min(graphRows.length, Math.max(endIdx + 40, 100));
+    let m = 2;
+    for (let i = winStart; i < winEnd; i++) {
+      if (graphRows[i].maxLanes > m) m = graphRows[i].maxLanes;
+    }
+    const raw = GRAPH_PAD_LEFT + m * LANE_SPACING + 12;
+    return clamp(raw, GRAPH_COL_MIN, GRAPH_COL_AUTO_MAX);
+  }, [graphRows, startIdx, endIdx]);
+
+  const graphColWidth = customGraphColWidth ?? autoGraphColWidth;
+
+  const startGraphResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    graphDragRef.current = { startX: e.clientX, startWidth: graphColWidth };
+    const onMove = (ev: MouseEvent) => {
+      if (!graphDragRef.current) return;
+      const dx = ev.clientX - graphDragRef.current.startX;
+      setCustomGraphColWidth(
+        clamp(
+          graphDragRef.current.startWidth + dx,
+          GRAPH_COL_MIN,
+          GRAPH_COL_DRAG_MAX
+        )
+      );
+    };
+    const onUp = () => {
+      graphDragRef.current = null;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   const handleListScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
@@ -649,10 +870,78 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="font-mono text-[12px] text-[#64748b]">
-              {commits.length}
-              {hasMore ? "+" : ""} commits
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Jump to HEAD */}
+            <button
+              type="button"
+              disabled={!headCommitHash}
+              title={
+                headCommitHash
+                  ? "Jump to HEAD commit"
+                  : "HEAD is not in the currently loaded commits"
+              }
+              onClick={() => {
+                if (headCommitHash) {
+                  scrollToCommit(headCommitHash);
+                }
+              }}
+              className="h-7 px-2 rounded bg-white border border-[#e2e8f0] hover:border-[#0284c7] hover:text-[#0284c7] disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-medium text-[#334155] inline-flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <Crosshair className="w-3.5 h-3.5 text-[#0284c7]" />
+              <span>HEAD</span>
+            </button>
+
+            {/* Date vs Topo order toggle */}
+            <div
+              className="h-7 flex items-center bg-white border border-[#e2e8f0] rounded p-0.5"
+              title="Commit ordering: Date (--date-order) or Topo (--topo-order, groups branches together)"
+            >
+              <button
+                type="button"
+                onClick={() => setTopoOrder(false)}
+                className={`h-full px-1.5 rounded text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                  !topoOrder
+                    ? "bg-[#e0f2fe] text-[#0369a1] font-semibold"
+                    : "text-[#64748b] hover:text-[#0b1c30]"
+                }`}
+              >
+                <Clock className="w-3 h-3" />
+                <span>Date</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTopoOrder(true)}
+                className={`h-full px-1.5 rounded text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                  topoOrder
+                    ? "bg-[#e0f2fe] text-[#0369a1] font-semibold"
+                    : "text-[#64748b] hover:text-[#0b1c30]"
+                }`}
+              >
+                <GitMerge className="w-3 h-3" />
+                <span>Topo</span>
+              </button>
+            </div>
+
+            {/* First-parent toggle (single branch only) */}
+            {selectedBranch !== "" && selectedBranch !== "__ALL__" && (
+              <button
+                type="button"
+                title="First-parent only (--first-parent): hide merged side-branch commits to view clean mainline history"
+                onClick={() => setFirstParent((v) => !v)}
+                className={`h-7 px-2 rounded border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                  firstParent
+                    ? "bg-[#e0f2fe] border-[#7dd3fc] text-[#0369a1] font-semibold"
+                    : "bg-white border-[#e2e8f0] text-[#475569] hover:border-[#cbd5e1] hover:text-[#0b1c30]"
+                }`}
+              >
+                <span>1st Parent</span>
+              </button>
+            )}
+
+            <span className="font-mono text-[12px] text-[#64748b] ml-1">
+              {locatingCommit
+                ? "Locating..."
+                : `${commits.length}${hasMore ? "+" : ""} commits`}
             </span>
             <button
               title="Refresh history"
@@ -665,9 +954,20 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         </div>
 
         {/* Table Header */}
-        <div className="h-7 px-3 bg-[#f1f5f9] border-b border-[#e2e8f0] flex items-center text-[11px] font-semibold uppercase tracking-wider text-[#64748b] shrink-0">
-          <div style={{ width: graphColWidth }} className="shrink-0">
-            Graph
+        <div className="h-7 px-3 bg-[#f1f5f9] border-b border-[#e2e8f0] flex items-center text-[11px] font-semibold uppercase tracking-wider text-[#64748b] shrink-0 select-none">
+          <div
+            style={{ width: graphColWidth }}
+            className="shrink-0 h-full flex items-center justify-between relative pr-2"
+          >
+            <span>Graph</span>
+            <div
+              onMouseDown={startGraphResize}
+              onDoubleClick={() => setCustomGraphColWidth(null)}
+              title="Drag to resize Graph column · Double-click to auto-fit"
+              className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize flex items-center justify-center group"
+            >
+              <span className="w-[2px] h-3.5 rounded-full bg-[#cbd5e1] group-hover:bg-[#0284c7] transition-colors" />
+            </div>
           </div>
           <div className="flex-1 min-w-0 pl-2">Description & Refs</div>
           <div className="w-40 shrink-0">Author</div>
@@ -705,7 +1005,81 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 const idx = startIdx + offset;
                 const layout = graphRows[idx];
                 const isSelected = commit.hash === selectedHash;
-                const laneX = (l: number) => 10 + l * LANE_SPACING;
+                const parentIdx = selectedRelation.parentMap.get(commit.hash);
+                const isDirectParent = parentIdx !== undefined;
+                const isDirectChild = selectedRelation.childSet.has(commit.hash);
+                const laneX = (l: number) => GRAPH_PAD_LEFT + l * LANE_SPACING;
+                const midY = ROW_HEIGHT / 2;
+                const groupedRefs = groupCommitRefs(commit.refs);
+
+                const isEdgeRelated = (edge: {
+                  direction: "in" | "out" | "pass";
+                  targetHash: string;
+                }) => {
+                  if (!selectedHash) return true;
+                  if (isSelected && (edge.direction === "in" || edge.direction === "out")) {
+                    return true;
+                  }
+                  if (edge.targetHash === selectedHash) return true;
+                  return false;
+                };
+
+                const edgeStrokeWidth = (edge: {
+                  isHeadLine: boolean;
+                  direction: "in" | "out" | "pass";
+                  targetHash: string;
+                }) => {
+                  if (selectedHash && isEdgeRelated(edge)) {
+                    return edge.isHeadLine ? 2.4 : 2.2;
+                  }
+                  return edge.isHeadLine ? 2.1 : 1.7;
+                };
+
+                const edgeOpacity = (edge: {
+                  isHeadLine: boolean;
+                  direction: "in" | "out" | "pass";
+                  targetHash: string;
+                }) => {
+                  if (!selectedHash) return 1;
+                  if (isEdgeRelated(edge)) return 1;
+                  return edge.isHeadLine ? 0.72 : 0.45;
+                };
+
+                const buildEdgePath = (edge: {
+                  fromLane: number;
+                  toLane: number;
+                  direction: "in" | "out" | "pass";
+                }) => {
+                  const x1 = laneX(edge.fromLane);
+                  const x2 = laneX(edge.toLane);
+                  if (edge.direction === "pass") {
+                    return `M ${x1} 0 L ${x1} ${ROW_HEIGHT}`;
+                  }
+                  if (edge.direction === "in") {
+                    if (x1 === x2) return `M ${x1} 0 L ${x2} ${midY}`;
+                    return `M ${x1} 0 C ${x1} ${midY * 0.55}, ${x2} ${midY * 0.45}, ${x2} ${midY}`;
+                  }
+                  if (x1 === x2) return `M ${x1} ${midY} L ${x2} ${ROW_HEIGHT}`;
+                  return `M ${x1} ${midY} C ${x1} ${midY + (ROW_HEIGHT - midY) * 0.55}, ${x2} ${midY + (ROW_HEIGHT - midY) * 0.45}, ${x2} ${ROW_HEIGHT}`;
+                };
+
+                const passEdges = layout?.edges.filter((e) => e.direction === "pass") ?? [];
+                const curvedEdges =
+                  layout?.edges.filter(
+                    (e) => e.direction !== "pass" && e.fromLane !== e.toLane
+                  ) ?? [];
+                const straightEdges =
+                  layout?.edges.filter(
+                    (e) => e.direction !== "pass" && e.fromLane === e.toLane
+                  ) ?? [];
+
+                const rowBgClass = isSelected
+                  ? "bg-[#bae6fd]/75 shadow-[inset_3px_0_0_#0284c7]"
+                  : isDirectParent
+                  ? "bg-[#f0f9ff]/70 hover:bg-[#e0f2fe]/70"
+                  : isDirectChild
+                  ? "bg-[#f5f3ff]/60 hover:bg-[#ede9fe]/70"
+                  : "hover:bg-[#f1f5f9]";
 
                 return (
                   <div
@@ -730,11 +1104,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       right: 0,
                       height: ROW_HEIGHT,
                     }}
-                    className={`px-3 flex items-center cursor-pointer transition-colors ${
-                      isSelected
-                        ? "bg-[#bae6fd]/75 shadow-[inset_3px_0_0_#0284c7]"
-                        : "hover:bg-[#f1f5f9]"
-                    }`}
+                    className={`px-3 flex items-center cursor-pointer transition-colors ${rowBgClass}`}
                   >
                     {/* SVG DAG Cell */}
                     <div
@@ -747,134 +1117,235 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           height={ROW_HEIGHT}
                           className="block overflow-hidden"
                         >
-                          {layout.edges.map((edge, ei) => {
-                            const x1 = laneX(edge.fromLane);
-                            const x2 = laneX(edge.toLane);
-                            if (edge.direction === "pass") {
-                              return (
-                                <line
-                                  key={ei}
-                                  x1={x1}
-                                  y1={0}
-                                  x2={x1}
-                                  y2={ROW_HEIGHT}
-                                  stroke={edge.color}
-                                  strokeWidth={1.6}
-                                />
-                              );
-                            }
-                            if (edge.direction === "in") {
-                              if (x1 === x2) {
-                                return (
-                                  <line
-                                    key={ei}
-                                    x1={x1}
-                                    y1={0}
-                                    x2={x2}
-                                    y2={ROW_HEIGHT / 2}
-                                    stroke={edge.color}
-                                    strokeWidth={1.6}
-                                  />
-                                );
-                              }
-                              return (
-                                <path
-                                  key={ei}
-                                  d={`M ${x1} 0 C ${x1} ${ROW_HEIGHT * 0.35}, ${x2} ${ROW_HEIGHT * 0.2}, ${x2} ${ROW_HEIGHT / 2}`}
-                                  fill="none"
-                                  stroke={edge.color}
-                                  strokeWidth={1.6}
-                                />
-                              );
-                            }
-                            if (x1 === x2) {
-                              return (
-                                <line
-                                  key={ei}
-                                  x1={x1}
-                                  y1={ROW_HEIGHT / 2}
-                                  x2={x2}
-                                  y2={ROW_HEIGHT}
-                                  stroke={edge.color}
-                                  strokeWidth={1.6}
-                                />
-                              );
-                            }
-                            return (
-                              <path
-                                key={ei}
-                                d={`M ${x1} ${ROW_HEIGHT / 2} C ${x1} ${ROW_HEIGHT * 0.8}, ${x2} ${ROW_HEIGHT * 0.65}, ${x2} ${ROW_HEIGHT}`}
-                                fill="none"
-                                stroke={edge.color}
-                                strokeWidth={1.6}
-                              />
-                            );
-                          })}
+                          {/* Layer 1: Pass-through vertical lines */}
+                          {passEdges.map((edge, ei) => (
+                            <path
+                              key={`p-${ei}`}
+                              d={buildEdgePath(edge)}
+                              fill="none"
+                              stroke={edge.color}
+                              strokeWidth={edgeStrokeWidth(edge)}
+                              strokeOpacity={edgeOpacity(edge)}
+                              strokeLinecap="round"
+                            />
+                          ))}
+                          {/* Layer 2: Subtle white halo under curved crossings for readability */}
+                          {curvedEdges.map((edge, ei) => (
+                            <path
+                              key={`ch-${ei}`}
+                              d={buildEdgePath(edge)}
+                              fill="none"
+                              stroke={isSelected ? "#e0f2fe" : "#ffffff"}
+                              strokeWidth={edgeStrokeWidth(edge) + 2.2}
+                              strokeOpacity={0.78}
+                              strokeLinecap="round"
+                            />
+                          ))}
+                          {/* Layer 3: Curved branch/merge edges */}
+                          {curvedEdges.map((edge, ei) => (
+                            <path
+                              key={`c-${ei}`}
+                              d={buildEdgePath(edge)}
+                              fill="none"
+                              stroke={edge.color}
+                              strokeWidth={edgeStrokeWidth(edge)}
+                              strokeOpacity={edgeOpacity(edge)}
+                              strokeLinecap="round"
+                            />
+                          ))}
+                          {/* Layer 4: Straight incoming/outgoing edges */}
+                          {straightEdges.map((edge, ei) => (
+                            <path
+                              key={`s-${ei}`}
+                              d={buildEdgePath(edge)}
+                              fill="none"
+                              stroke={edge.color}
+                              strokeWidth={edgeStrokeWidth(edge)}
+                              strokeOpacity={edgeOpacity(edge)}
+                              strokeLinecap="round"
+                            />
+                          ))}
+                          {/* Layer 5: Commit node */}
                           {(() => {
                             const cx = laneX(layout.lane);
-                            const cy = ROW_HEIGHT / 2;
-                            const isMerge = (commit.parents?.length ?? 0) >= 2;
-                            const isHead = (commit.refs ?? []).some(
-                              (r) => r.type === "head"
-                            );
+                            const cy = midY;
+                            const isNodeEmphasized =
+                              !selectedHash ||
+                              isSelected ||
+                              isDirectParent ||
+                              isDirectChild ||
+                              layout.isHead;
+                            const nodeOpacity = isNodeEmphasized
+                              ? 1
+                              : layout.isHeadLine
+                              ? 0.85
+                              : 0.65;
                             return (
-                              <>
-                                {isHead && (
+                              <g opacity={nodeOpacity}>
+                                {layout.isHead && (
                                   <circle
                                     cx={cx}
                                     cy={cy}
-                                    r={6}
+                                    r={6.5}
+                                    fill={layout.color}
+                                    fillOpacity={0.14}
+                                    stroke={layout.color}
+                                    strokeWidth={1.3}
+                                    strokeOpacity={0.65}
+                                  />
+                                )}
+                                {isSelected && !layout.isHead && (
+                                  <circle
+                                    cx={cx}
+                                    cy={cy}
+                                    r={6.2}
                                     fill="none"
                                     stroke={layout.color}
                                     strokeWidth={1.2}
                                     strokeOpacity={0.45}
                                   />
                                 )}
-                                {isMerge ? (
-                                  <circle
-                                    cx={cx}
-                                    cy={cy}
-                                    r={3.8}
-                                    fill="#ffffff"
-                                    stroke={layout.color}
-                                    strokeWidth={2}
-                                  />
-                                ) : (
-                                  <circle
-                                    cx={cx}
-                                    cy={cy}
-                                    r={3.6}
+                                {layout.isRoot ? (
+                                  <rect
+                                    x={cx - 3.6}
+                                    y={cy - 3.6}
+                                    width={7.2}
+                                    height={7.2}
+                                    rx={1.5}
                                     fill={layout.color}
                                     stroke="#ffffff"
                                     strokeWidth={1.25}
                                   />
+                                ) : layout.isMerge ? (
+                                  <>
+                                    <circle
+                                      cx={cx}
+                                      cy={cy}
+                                      r={4.3}
+                                      fill="#ffffff"
+                                      stroke={layout.color}
+                                      strokeWidth={2}
+                                    />
+                                    <circle
+                                      cx={cx}
+                                      cy={cy}
+                                      r={1.4}
+                                      fill={layout.color}
+                                    />
+                                  </>
+                                ) : (
+                                  <circle
+                                    cx={cx}
+                                    cy={cy}
+                                    r={3.8}
+                                    fill={layout.color}
+                                    stroke="#ffffff"
+                                    strokeWidth={1.3}
+                                  />
                                 )}
-                              </>
+                              </g>
                             );
                           })()}
                         </svg>
                       )}
                     </div>
 
-                    {/* Subject & Ref Badges */}
+                    {/* Subject & Color-Linked Grouped Ref Badges */}
                     <div className="flex-1 min-w-0 overflow-hidden pl-2 pr-3 flex items-center gap-1.5">
-                      {(commit.refs ?? []).map((ref, ri) => (
-                        <span
-                          key={ri}
-                          className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-medium shrink-0 inline-flex items-center gap-1 ${
-                            ref.type === "head"
-                              ? "bg-[#0284c7] text-white font-semibold"
-                              : ref.type === "local"
-                              ? "bg-[#e0f2fe] text-[#0369a1] border border-[#bae6fd]"
-                              : ref.type === "remote"
-                              ? "bg-[#fff7ed] text-[#c2410c] border border-[#ffedd5]"
-                              : "bg-[#f0fdf4] text-[#15803d] border border-[#bbf7d0]"
-                          }`}
-                        >
-                          {ref.type === "tag" && <TagIcon className="w-3 h-3" />}
-                          {ref.name}
-                        </span>
-                      ))}
+                      {groupedRefs.map((ref, ri) => {
+                        const laneColor = layout?.color || "#0284c7";
+                        if (ref.kind === "head") {
+                          return (
+                            <span
+                              key={ri}
+                              title={ref.tooltip}
+                              className="px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold shrink-0 inline-flex items-center gap-1 bg-[#0284c7] text-white shadow-2xs"
+                            >
+                              HEAD
+                            </span>
+                          );
+                        }
+                        if (ref.kind === "local" && ref.isHead) {
+                          return (
+                            <button
+                              key={ri}
+                              type="button"
+                              title={`${ref.tooltip}\nClick to filter by ${ref.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (ref.filterRef) onSelectBranch(ref.filterRef);
+                              }}
+                              style={{ backgroundColor: laneColor }}
+                              className="px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold text-white shrink-0 inline-flex items-center gap-1 cursor-pointer hover:brightness-110 transition-all shadow-2xs"
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-white/95 shrink-0" />
+                              <span>{ref.name}</span>
+                              {ref.syncedRemotes && ref.syncedRemotes.length > 0 && (
+                                <span className="ml-0.5 pl-1 border-l border-white/35 inline-flex items-center gap-0.5 text-[10px] text-white/90 font-normal">
+                                  <Cloud className="w-2.5 h-2.5" />
+                                  {ref.syncedRemotes.join(",")}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        }
+                        if (ref.kind === "local") {
+                          return (
+                            <button
+                              key={ri}
+                              type="button"
+                              title={`${ref.tooltip}\nClick to filter by ${ref.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (ref.filterRef) onSelectBranch(ref.filterRef);
+                              }}
+                              style={{ borderLeftColor: laneColor }}
+                              className="px-1.5 py-0.5 rounded text-[11px] font-mono font-medium shrink-0 inline-flex items-center gap-1 bg-[#f8fafc] text-[#0f172a] border border-[#cbd5e1] border-l-[3px] hover:bg-[#e0f2fe] cursor-pointer transition-colors"
+                            >
+                              <span>{ref.name}</span>
+                              {ref.syncedRemotes && ref.syncedRemotes.length > 0 && (
+                                <span className="ml-0.5 pl-1 border-l border-[#cbd5e1] inline-flex items-center gap-0.5 text-[10px] text-[#c2410c]">
+                                  <Cloud className="w-2.5 h-2.5" />
+                                  {ref.syncedRemotes.join(",")}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        }
+                        if (ref.kind === "remote") {
+                          return (
+                            <button
+                              key={ri}
+                              type="button"
+                              title={`${ref.tooltip}\nClick to filter by ${ref.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (ref.filterRef) onSelectBranch(ref.filterRef);
+                              }}
+                              style={{ borderLeftColor: laneColor }}
+                              className="px-1.5 py-0.5 rounded text-[11px] font-mono font-medium shrink-0 inline-flex items-center gap-1 bg-[#fff7ed] text-[#c2410c] border border-[#fed7aa] border-l-[3px] hover:bg-[#ffedd5] cursor-pointer transition-colors"
+                            >
+                              <Cloud className="w-2.5 h-2.5 shrink-0" />
+                              <span>{ref.name}</span>
+                            </button>
+                          );
+                        }
+                        return (
+                          <button
+                            key={ri}
+                            type="button"
+                            title={`${ref.tooltip}\nClick to filter by tag ${ref.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (ref.filterRef) onSelectBranch(ref.filterRef);
+                            }}
+                            className="px-1.5 py-0.5 rounded text-[11px] font-mono font-medium shrink-0 inline-flex items-center gap-1 bg-[#f0fdf4] text-[#15803d] border border-[#bbf7d0] hover:bg-[#dcfce7] cursor-pointer transition-colors"
+                          >
+                            <TagIcon className="w-3 h-3" />
+                            <span>{ref.name}</span>
+                          </button>
+                        );
+                      })}
                       <span
                         className={`text-[13px] truncate ${
                           isSelected
@@ -884,6 +1355,32 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       >
                         {commit.subject}
                       </span>
+                      {isDirectParent && (
+                        <span
+                          title={
+                            selectedRelation.isSelectedMerge
+                              ? parentIdx === 0
+                                ? "First parent (mainline) of selected merge commit"
+                                : `Parent #${parentIdx + 1} (merged branch) of selected merge commit`
+                              : "Parent of selected commit"
+                          }
+                          className="ml-auto px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold shrink-0 bg-[#e0f2fe] text-[#0369a1] border border-[#bae6fd]"
+                        >
+                          {selectedRelation.isSelectedMerge
+                            ? parentIdx === 0
+                              ? "P1 主线"
+                              : `P${parentIdx + 1} 合入`
+                            : "Parent"}
+                        </span>
+                      )}
+                      {isDirectChild && !isDirectParent && (
+                        <span
+                          title="Child of selected commit"
+                          className="ml-auto px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold shrink-0 bg-[#f3e8ff] text-[#7c3aed] border border-[#ddd6fe]"
+                        >
+                          Child
+                        </span>
+                      )}
                     </div>
 
                     {/* Author */}
@@ -923,17 +1420,25 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     right: 0,
                     height: 36,
                   }}
-                  className="flex items-center justify-center border-t border-[#f1f5f9] bg-[#f8fafc]/70"
+                  className="flex items-center justify-center gap-2 border-t border-[#f1f5f9] bg-[#f8fafc]/70"
                 >
                   <button
                     type="button"
                     disabled={loadingMore}
-                    onClick={() => void loadMoreCommits()}
+                    onClick={() => void loadMoreCommits(HISTORY_PAGE_SIZE)}
                     className="px-3 py-1 rounded text-[11px] font-medium text-[#0284c7] hover:bg-[#e0f2fe] disabled:opacity-50 cursor-pointer"
                   >
                     {loadingMore
                       ? "Loading more commits..."
                       : `Load more commits (${HISTORY_PAGE_SIZE})`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={() => void loadMoreCommits(0)}
+                    className="px-3 py-1 rounded text-[11px] font-medium text-[#475569] hover:bg-[#e2e8f0] hover:text-[#0b1c30] disabled:opacity-50 cursor-pointer"
+                  >
+                    Load all
                   </button>
                 </div>
               )}
@@ -1135,13 +1640,35 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         </span>
                       </div>
                       {(detail.parents ?? []).length > 0 && (
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[#64748b]">Parent</span>
-                          <span className="truncate text-[#334155]">
-                            {(detail.parents ?? [])
-                              .map((p) => p.slice(0, 7))
-                              .join(", ")}
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-[#64748b] pt-0.5 shrink-0">
+                            {(detail.parents ?? []).length >= 2 ? "Parents" : "Parent"}
                           </span>
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            {(detail.parents ?? []).map((p, pi) => {
+                              const isMergeDetail = (detail.parents ?? []).length >= 2;
+                              return (
+                                <button
+                                  key={p}
+                                  type="button"
+                                  title={`Jump to parent commit ${p}`}
+                                  onClick={() =>
+                                    void scrollToCommit(p, {
+                                      notFoundMsg: `未在当前历史中找到父提交 ${p.slice(0, 7)}`,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-[#cbd5e1] hover:border-[#0284c7] hover:bg-[#f0f9ff] text-[#0284c7] font-mono text-[11px] cursor-pointer transition-colors"
+                                >
+                                  {isMergeDetail && (
+                                    <span className="text-[10px] text-[#64748b] font-sans">
+                                      {pi === 0 ? "P1 主线" : `P${pi + 1} 合入`}
+                                    </span>
+                                  )}
+                                  <span>{p.slice(0, 7)}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
                     </div>

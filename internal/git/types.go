@@ -301,14 +301,18 @@ type AddWorktreeResult struct {
 
 // GitIdentity holds common user and behavior git config keys.
 type GitIdentity struct {
-	UserName      string `json:"userName"`
-	UserEmail     string `json:"userEmail"`
-	DefaultBranch string `json:"defaultBranch"`
-	AutoCRLF      string `json:"autoCrlf"`
-	PullRebase    string `json:"pullRebase"`
-	GPGSign       string `json:"gpgSign"` // "", "true", "false"
-	SigningKey    string `json:"signingKey"`
-	SSHCommand    string `json:"sshCommand"`
+	UserName            string `json:"userName"`
+	UserEmail           string `json:"userEmail"`
+	DefaultBranch       string `json:"defaultBranch"`
+	AutoCRLF            string `json:"autoCrlf"`
+	PullRebase          string `json:"pullRebase"`
+	FileMode            string `json:"fileMode"`
+	IgnoreCase          string `json:"ignoreCase"`
+	PushAutoSetupRemote string `json:"pushAutoSetupRemote"`
+	FetchPrune          string `json:"fetchPrune"`
+	GPGSign             string `json:"gpgSign"` // "", "true", "false"
+	SigningKey          string `json:"signingKey"`
+	SSHCommand          string `json:"sshCommand"`
 }
 
 // SSHKeyInfo describes a discovered SSH private key file.
@@ -340,17 +344,21 @@ type GitConfigBundle struct {
 
 // GitConfigUpdate represents values to write to local or global git config.
 type GitConfigUpdate struct {
-	RepoPath      string `json:"repoPath"`
-	Scope         string `json:"scope"`  // "local" or "global"
-	Distro        string `json:"distro"` // non-empty targets that WSL2 distro for global config
-	UserName      string `json:"userName"`
-	UserEmail     string `json:"userEmail"`
-	DefaultBranch string `json:"defaultBranch"`
-	AutoCRLF      string `json:"autoCrlf"`
-	PullRebase    string `json:"pullRebase"`
-	GPGSign       string `json:"gpgSign"`
-	SigningKey    string `json:"signingKey"`
-	SSHCommand    string `json:"sshCommand"`
+	RepoPath            string `json:"repoPath"`
+	Scope               string `json:"scope"`  // "local" or "global"
+	Distro              string `json:"distro"` // non-empty targets that WSL2 distro for global config
+	UserName            string `json:"userName"`
+	UserEmail           string `json:"userEmail"`
+	DefaultBranch       string `json:"defaultBranch"`
+	AutoCRLF            string `json:"autoCrlf"`
+	PullRebase          string `json:"pullRebase"`
+	FileMode            string `json:"fileMode"`
+	IgnoreCase          string `json:"ignoreCase"`
+	PushAutoSetupRemote string `json:"pushAutoSetupRemote"`
+	FetchPrune          string `json:"fetchPrune"`
+	GPGSign             string `json:"gpgSign"`
+	SigningKey          string `json:"signingKey"`
+	SSHCommand          string `json:"sshCommand"`
 }
 
 // CommandEvent describes an executed git operation command for live UI echoing.
