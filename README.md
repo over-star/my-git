@@ -96,7 +96,7 @@ mygit 把 Windows 目录和 WSL2 仓库放在同一个标签栏。你可以先�
 
 ## AI 助手
 
-AI 默认关闭，日常 Git 操作无需配置模型。以下功能来自开发版，尚未包含在 [v0.1.14](https://github.com/over-star/my-git/releases/tag/v0.1.14) 中。
+从 [v0.1.15](https://github.com/over-star/my-git/releases/tag/v0.1.15) 起，mygit 提供可选的 AI 助手。AI 默认关闭，日常 Git 操作无需配置模型。
 
 | 入口 | 可完成的工作 |
 | --- | --- |
