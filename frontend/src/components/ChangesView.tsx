@@ -26,6 +26,7 @@ import type {
 } from "../../bindings/gitpulse/internal/git/models";
 import { GitService } from "../../bindings/gitpulse";
 import { DiffViewer } from "./DiffViewer";
+import { AITool } from "./ai/AITool";
 import { StatusBadge, getStatusTextColor } from "./StatusBadge";
 import { ConfirmDangerModal } from "./Dialogs";
 import { SplitHandle } from "./SplitHandle";
@@ -122,6 +123,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
   const [fileFilter, setFileFilter] = useState("");
   const [diff, setDiff] = useState<FileDiff | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
+  const [reviewFocus, setReviewFocus] = useState<{path: string; line: number}>();
 
   const normalizedFilter = fileFilter.trim().toLowerCase();
   const filteredUnstaged = useMemo(() => {
@@ -1516,6 +1518,28 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
               </div>
             )}
 
+            <div className="flex flex-wrap items-center gap-1.5">
+              <AITool kind="commit" label="生成提交信息" repoPath={repo.path}
+                disabled={committing || !staged.length}
+                onApply={result => {
+                  setSummary(result.summary);
+                  setDescription(result.description);
+                  summaryInputRef.current?.focus();
+                }} />
+              <AITool kind="review" label="提交前审查" repoPath={repo.path}
+                disabled={committing || !staged.length}
+                onLocate={finding => {
+                  const file = staged.find(f => f.path === finding.path);
+                  if (!file) return onNotify("info", "暂存区中未找到该文件。");
+                  setFileFilter("");
+                  setActiveSection("staged");
+                  setMultiPaths([file.path]);
+                  setAnchorPath(file.path);
+                  setSelected({file, staged:true});
+                  setReviewFocus({path:file.path, line:finding.line});
+                  onNotify("info", finding.issue);
+                }} />
+            </div>
             <div className="flex items-center justify-between gap-1.5">
               <div className="flex items-center gap-1 flex-wrap min-w-0">
                 {PREFIX_CHIPS.map((p) => (
@@ -1813,6 +1837,9 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  <AITool kind="explain" label="解释变更" repoPath={repo.path}
+                    disabled={diffLoading || !diff?.hunks?.length}
+                    input={() => ({diff})} />
                   <button
                     onClick={() =>
                       GitService.OpenInEditor(repo.path, selected.file.path)
@@ -1858,6 +1885,7 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
               </div>
               <DiffViewer
                 diff={diff}
+                reviewFocus={selected.staged ? reviewFocus : undefined}
                 loading={diffLoading}
                 mode={diffMode}
                 repoPath={repo.path}

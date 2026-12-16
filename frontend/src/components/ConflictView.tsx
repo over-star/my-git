@@ -22,19 +22,27 @@ import type {
   RepoStatus,
 } from "../../bindings/gitpulse/internal/git/models";
 import { GitService } from "../../bindings/gitpulse";
+import { AITool } from "./ai/AITool";
 import { ConfirmDangerModal } from "./Dialogs";
 import {
   buildMergedText,
+  buildSideBySideDiffRows,
+  buildThreeWayConflictDocument,
+  buildTwoWayConflictDocument,
+  type ChangeSegment,
   type ConflictChoice,
   type ConflictDocumentSegment,
   type ConflictSegment,
+  extractConflictLabels,
   getSegmentResolvedLines,
   hasConflictMarkers,
   isSideSelected,
   type NormalSegment,
   parseConflictDocument,
+  type SideBySideDiffRow,
   toggleConflictSide,
 } from "../utils/conflictParser";
+import type { IntraLineSegment } from "../utils/intraLineDiff";
 
 interface ConflictViewProps {
   repo: RepoLocation;
@@ -103,20 +111,231 @@ function getChoiceBadge(seg: ConflictSegment): {
   }
 }
 
+function renderIntraLineText(
+  text: string,
+  segs: IntraLineSegment[] | undefined,
+  highlightClass: string
+) {
+  if (!segs || segs.length === 0) return text || " ";
+  return segs.map((s, idx) =>
+    s.changed ? (
+      <span key={idx} className={highlightClass}>
+        {s.text}
+      </span>
+    ) : (
+      <React.Fragment key={idx}>{s.text}</React.Fragment>
+    )
+  );
+}
+
+const AlignedDiffRows: React.FC<{
+  rows: SideBySideDiffRow[];
+  oursDimmed?: boolean;
+  theirsDimmed?: boolean;
+  oursStrike?: boolean;
+  theirsStrike?: boolean;
+  changeOrigin?: "ours" | "theirs" | "both_same";
+}> = ({
+  rows,
+  oursDimmed = false,
+  theirsDimmed = false,
+  oursStrike = false,
+  theirsStrike = false,
+  changeOrigin,
+}) => {
+  if (rows.length === 0) {
+    return (
+      <div className="grid grid-cols-2 divide-x divide-[#e2e8f0] font-mono text-[11px] italic text-[#94a3b8]">
+        <div className="px-3 py-1.5">(空)</div>
+        <div className="px-3 py-1.5">(空)</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="font-mono text-[11.5px] leading-[19px]">
+      {rows.map((row, idx) => {
+        const isModify = row.kind === "modify";
+        const isOnlyLeft = row.kind === "only-left";
+        const isOnlyRight = row.kind === "only-right";
+
+        const isNonConflict = changeOrigin !== undefined;
+        // For non-conflict changes: green (+) for additions/new lines, red (-) for deletions/old lines.
+        // - changeOrigin === "ours": Left (Ours) is new (+ green), Right (Theirs = Base) is old (- red).
+        // - changeOrigin === "theirs": Left (Ours = Base) is old (- red), Right (Theirs) is new (+ green).
+        // - changeOrigin === "both_same": identical on both sides (light green).
+        let leftGutter = " ";
+        let rightGutter = " ";
+        let leftBg = "";
+        let rightBg = "";
+        let leftGutterColor = "text-[#94a3b8]";
+        let rightGutterColor = "text-[#94a3b8]";
+        let leftIntraHighlight = "bg-[#7dd3fc]/75 text-[#0c4a6e] rounded-[2px]";
+        let rightIntraHighlight = "bg-[#c4b5fd]/80 text-[#3b0764] rounded-[2px]";
+
+        if (isNonConflict) {
+          if (changeOrigin === "ours") {
+            if (isModify || isOnlyLeft) {
+              leftGutter = "+";
+              leftBg = "bg-[#dcfce7]/65";
+              leftGutterColor = "text-[#16a34a]";
+              leftIntraHighlight = "bg-[#86efac]/80 text-[#052e16] rounded-[2px]";
+            }
+            if (isModify || isOnlyRight) {
+              rightGutter = "-";
+              rightBg = "bg-[#fee2e2]/65";
+              rightGutterColor = "text-[#dc2626]";
+              rightIntraHighlight = "bg-[#fca5a5]/80 text-[#450a0a] rounded-[2px]";
+            }
+          } else if (changeOrigin === "theirs") {
+            if (isModify || isOnlyLeft) {
+              leftGutter = "-";
+              leftBg = "bg-[#fee2e2]/65";
+              leftGutterColor = "text-[#dc2626]";
+              leftIntraHighlight = "bg-[#fca5a5]/80 text-[#450a0a] rounded-[2px]";
+            }
+            if (isModify || isOnlyRight) {
+              rightGutter = "+";
+              rightBg = "bg-[#dcfce7]/65";
+              rightGutterColor = "text-[#16a34a]";
+              rightIntraHighlight = "bg-[#86efac]/80 text-[#052e16] rounded-[2px]";
+            }
+          } else {
+            leftGutter = "+";
+            rightGutter = "+";
+            leftBg = "bg-[#dcfce7]/45";
+            rightBg = "bg-[#dcfce7]/45";
+            leftGutterColor = "text-[#16a34a]";
+            rightGutterColor = "text-[#16a34a]";
+          }
+          if (row.leftText === null) leftBg = "bg-[#f1f5f9]/85";
+          if (row.rightText === null) rightBg = "bg-[#f1f5f9]/85";
+        } else {
+          // True conflict: Ours (blue) vs Theirs (purple)
+          leftGutter = isModify ? "~" : isOnlyLeft ? "+" : " ";
+          rightGutter = isModify ? "~" : isOnlyRight ? "+" : " ";
+          leftBg =
+            row.leftText === null
+              ? "bg-[#f1f5f9]/85"
+              : isModify
+              ? "bg-[#e0f2fe]/55"
+              : isOnlyLeft
+              ? "bg-[#dbeafe]/65"
+              : "";
+          rightBg =
+            row.rightText === null
+              ? "bg-[#f1f5f9]/85"
+              : isModify
+              ? "bg-[#ede9fe]/55"
+              : isOnlyRight
+              ? "bg-[#e9d5ff]/55"
+              : "";
+          leftGutterColor =
+            leftGutter === "+" || leftGutter === "~"
+              ? "text-[#0284c7]"
+              : "text-[#94a3b8]";
+          rightGutterColor =
+            rightGutter === "+" || rightGutter === "~"
+              ? "text-[#7c3aed]"
+              : "text-[#94a3b8]";
+        }
+
+        return (
+          <div
+            key={idx}
+            className="grid grid-cols-2 divide-x divide-[#e2e8f0]"
+          >
+            {/* Left (Ours) */}
+            <div
+              className={`flex min-w-0 ${leftBg} ${
+                oursDimmed ? "opacity-55" : ""
+              }`}
+            >
+              <span className="w-10 shrink-0 select-none text-right pr-2 text-[#64748b]/80 border-r border-[#e2e8f0]/60">
+                {row.leftLineNo ?? ""}
+              </span>
+              <span
+                className={`w-4 shrink-0 select-none text-center font-bold ${leftGutterColor}`}
+              >
+                {row.leftText !== null ? leftGutter : ""}
+              </span>
+              <pre
+                className={`px-1.5 whitespace-pre overflow-x-auto flex-1 ${
+                  row.leftText === null
+                    ? "select-none text-transparent"
+                    : oursStrike
+                    ? "line-through text-[#94a3b8]"
+                    : "text-[#0b1c30]"
+                }`}
+              >
+                {row.leftText === null
+                  ? " "
+                  : renderIntraLineText(
+                      row.leftText,
+                      row.leftSegs,
+                      leftIntraHighlight
+                    )}
+              </pre>
+            </div>
+
+            {/* Right (Theirs) */}
+            <div
+              className={`flex min-w-0 ${rightBg} ${
+                theirsDimmed ? "opacity-55" : ""
+              }`}
+            >
+              <span className="w-10 shrink-0 select-none text-right pr-2 text-[#64748b]/80 border-r border-[#e2e8f0]/60">
+                {row.rightLineNo ?? ""}
+              </span>
+              <span
+                className={`w-4 shrink-0 select-none text-center font-bold ${rightGutterColor}`}
+              >
+                {row.rightText !== null ? rightGutter : ""}
+              </span>
+              <pre
+                className={`px-1.5 whitespace-pre overflow-x-auto flex-1 ${
+                  row.rightText === null
+                    ? "select-none text-transparent"
+                    : theirsStrike
+                    ? "line-through text-[#94a3b8]"
+                    : "text-[#0b1c30]"
+                }`}
+              >
+                {row.rightText === null
+                  ? " "
+                  : renderIntraLineText(
+                      row.rightText,
+                      row.rightSegs,
+                      rightIntraHighlight
+                    )}
+              </pre>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
 interface FoldedSliceResult {
-  top: { line: string; lineNo: number }[];
+  top: { line: string; leftLineNo: number; rightLineNo: number }[];
   foldedCount: number;
-  bottom: { line: string; lineNo: number }[];
+  bottom: { line: string; leftLineNo: number; rightLineNo: number }[];
 }
 
 function computeFoldedSlice(
   lines: string[],
-  startLine: number,
+  leftStartLine: number,
+  rightStartLine: number,
   isFirst: boolean,
   isLast: boolean,
   expanded: boolean
 ): FoldedSliceResult {
-  const mapped = lines.map((line, i) => ({ line, lineNo: startLine + i }));
+  const mapped = lines.map((line, i) => ({
+    line,
+    leftLineNo: leftStartLine + i,
+    rightLineNo: rightStartLine + i,
+  }));
   if (expanded || lines.length <= 10) {
     return { top: mapped, foldedCount: 0, bottom: [] };
   }
@@ -146,6 +365,7 @@ function computeFoldedSlice(
 const NormalCodeRows: React.FC<{
   segment: NormalSegment;
   startLine: number;
+  rightStartLine?: number;
   isFirst: boolean;
   isLast: boolean;
   expanded: boolean;
@@ -154,6 +374,7 @@ const NormalCodeRows: React.FC<{
 }> = ({
   segment,
   startLine,
+  rightStartLine,
   isFirst,
   isLast,
   expanded,
@@ -163,42 +384,47 @@ const NormalCodeRows: React.FC<{
   const slice = computeFoldedSlice(
     segment.lines,
     startLine,
+    rightStartLine ?? startLine,
     isFirst,
     isLast,
     expanded
   );
 
-  const renderLines = (items: { line: string; lineNo: number }[]) =>
-    items.map(({ line, lineNo }) =>
+  const renderLines = (
+    items: { line: string; leftLineNo: number; rightLineNo: number }[]
+  ) =>
+    items.map(({ line, leftLineNo, rightLineNo }) =>
       twoColumns ? (
         <div
-          key={lineNo}
+          key={`${leftLineNo}-${rightLineNo}`}
           className="grid grid-cols-2 divide-x divide-[#e2e8f0] font-mono text-[11.5px] leading-[19px] hover:bg-[#f8fafc]"
         >
           <div className="flex min-w-0">
-            <span className="w-11 shrink-0 select-none text-right pr-2.5 text-[#94a3b8] bg-[#f8fafc]/70 border-r border-[#f1f5f9]">
-              {lineNo}
+            <span className="w-10 shrink-0 select-none text-right pr-2 text-[#94a3b8] bg-[#f8fafc]/70 border-r border-[#f1f5f9]">
+              {leftLineNo}
             </span>
-            <pre className="px-2.5 whitespace-pre overflow-hidden text-ellipsis text-[#334155]">
+            <span className="w-4 shrink-0 select-none" />
+            <pre className="px-1.5 whitespace-pre overflow-hidden text-ellipsis text-[#334155]">
               {line || " "}
             </pre>
           </div>
           <div className="flex min-w-0">
-            <span className="w-11 shrink-0 select-none text-right pr-2.5 text-[#94a3b8] bg-[#f8fafc]/70 border-r border-[#f1f5f9]">
-              {lineNo}
+            <span className="w-10 shrink-0 select-none text-right pr-2 text-[#94a3b8] bg-[#f8fafc]/70 border-r border-[#f1f5f9]">
+              {rightLineNo}
             </span>
-            <pre className="px-2.5 whitespace-pre overflow-hidden text-ellipsis text-[#334155]">
+            <span className="w-4 shrink-0 select-none" />
+            <pre className="px-1.5 whitespace-pre overflow-hidden text-ellipsis text-[#334155]">
               {line || " "}
             </pre>
           </div>
         </div>
       ) : (
         <div
-          key={lineNo}
+          key={leftLineNo}
           className="flex font-mono text-[11.5px] leading-[19px] hover:bg-[#f8fafc]"
         >
           <span className="w-11 shrink-0 select-none text-right pr-2.5 text-[#94a3b8] bg-[#f8fafc]/70 border-r border-[#f1f5f9]">
-            {lineNo}
+            {leftLineNo}
           </span>
           <pre className="px-3 whitespace-pre-wrap break-all text-[#334155] flex-1">
             {line || " "}
@@ -217,7 +443,7 @@ const NormalCodeRows: React.FC<{
           className="w-full py-1 px-3 bg-[#f8fafc] hover:bg-[#f1f5f9] border-y border-[#e2e8f0] text-[11px] text-[#64748b] hover:text-[#0284c7] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
         >
           <UnfoldVertical className="w-3.5 h-3.5" />
-          <span>展开 {slice.foldedCount} 行未冲突代码</span>
+          <span>展开 {slice.foldedCount} 行未修改代码</span>
         </button>
       )}
       {renderLines(slice.bottom)}
@@ -243,6 +469,8 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
   const [committingMerge, setCommittingMerge] = useState(false);
 
   const [activeConflictIdx, setActiveConflictIdx] = useState<number>(0);
+  const [activeChangeIdx, setActiveChangeIdx] = useState<number>(-1);
+  const [showNonConflictChanges, setShowNonConflictChanges] = useState(true);
   const [showFullContext, setShowFullContext] = useState(false);
   const [expandedNormalIds, setExpandedNormalIds] = useState<
     Record<string, boolean>
@@ -255,6 +483,8 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const compareBlockRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const resultBlockRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const compareChangeRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const resultChangeRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   const draftKey = selectedPath ? `${repo.path}::${selectedPath}` : "";
   const currentDraft = draftKey ? drafts[draftKey] : undefined;
@@ -315,9 +545,34 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
         return;
       }
       const rawContent = res.rawContent ?? "";
-      const useCRLF = rawContent.includes("\r\n");
+      const useCRLF = Boolean(res.useCRLF) || rawContent.includes("\r\n");
       const raw = rawContent.replace(/\r\n/g, "\n");
-      const segments = parseConflictDocument(raw);
+      const labels = extractConflictLabels(
+        raw,
+        status?.branch || "HEAD",
+        status?.mergeBranch || "Incoming"
+      );
+
+      let segments: ConflictDocumentSegment[];
+      if (hasConflictMarkers(raw) && res.hasOurs && res.hasTheirs) {
+        if (res.hasBase) {
+          segments = buildThreeWayConflictDocument(
+            res.baseContent ?? "",
+            res.oursContent ?? "",
+            res.theirsContent ?? "",
+            labels
+          );
+        } else {
+          segments = buildTwoWayConflictDocument(
+            res.oursContent ?? "",
+            res.theirsContent ?? "",
+            labels
+          );
+        }
+      } else {
+        segments = parseConflictDocument(raw);
+      }
+
       setDrafts((prev) => ({
         ...prev,
         [key]: {
@@ -329,6 +584,7 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
         },
       }));
       setActiveConflictIdx(0);
+      setActiveChangeIdx(-1);
     } catch (err) {
       onNotify("error", `读取冲突文件失败: ${err}`);
     } finally {
@@ -360,6 +616,29 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
       ),
     [currentDraft]
   );
+
+  const changeSegments = useMemo(
+    () =>
+      (currentDraft?.segments ?? []).filter(
+        (s): s is ChangeSegment => s.kind === "change"
+      ),
+    [currentDraft]
+  );
+
+  const diffRowsBySegmentId = useMemo(() => {
+    const map: Record<string, SideBySideDiffRow[]> = {};
+    for (const seg of currentDraft?.segments ?? []) {
+      if (seg.kind === "conflict" || seg.kind === "change") {
+        map[seg.id] = buildSideBySideDiffRows(
+          seg.oursLines,
+          seg.theirsLines,
+          seg.oursStartLine,
+          seg.theirsStartLine
+        );
+      }
+    }
+    return map;
+  }, [currentDraft]);
 
   const resolvedCount = useMemo(
     () => conflictSegments.filter((c) => c.choice !== "unresolved").length,
@@ -408,6 +687,7 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
 
   const jumpToConflict = (idx: number) => {
     setActiveConflictIdx(idx);
+    setActiveChangeIdx(-1);
     compareBlockRefs.current[idx]?.scrollIntoView({
       behavior: "smooth",
       block: "center",
@@ -418,6 +698,26 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
     });
   };
 
+  const jumpToChange = (idx: number) => {
+    setActiveChangeIdx(idx);
+    compareChangeRefs.current[idx]?.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
+    });
+    resultChangeRefs.current[idx]?.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
+    });
+  };
+
+  const stepChange = (delta: -1 | 1) => {
+    if (changeSegments.length === 0) return;
+    const base = activeChangeIdx < 0 ? (delta > 0 ? -1 : 0) : activeChangeIdx;
+    const next =
+      (base + delta + changeSegments.length) % changeSegments.length;
+    jumpToChange(next);
+  };
+
   const stepConflict = (delta: -1 | 1) => {
     if (conflictSegments.length === 0) return;
     const next =
@@ -426,11 +726,11 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
     jumpToConflict(next);
   };
 
-  const setSegmentChoice = (conflictId: string, choice: ConflictChoice) => {
+  const setSegmentChoice = (segmentId: string, choice: ConflictChoice) => {
     updateCurrentDraft((d) => ({
       ...d,
       segments: d.segments.map((s) => {
-        if (s.kind !== "conflict" || s.id !== conflictId) return s;
+        if (s.kind === "normal" || s.id !== segmentId) return s;
         if (choice === "custom" && s.choice !== "custom") {
           return {
             ...s,
@@ -447,23 +747,27 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
   };
 
   const toggleSideForSegment = (
-    conflictId: string,
+    segmentId: string,
     side: "ours" | "theirs"
   ) => {
     updateCurrentDraft((d) => ({
       ...d,
       segments: d.segments.map((s) => {
-        if (s.kind !== "conflict" || s.id !== conflictId) return s;
-        return { ...s, choice: toggleConflictSide(s.choice, side) };
+        if (s.kind === "normal" || s.id !== segmentId) return s;
+        const nextChoice = toggleConflictSide(s.choice, side);
+        if (s.kind === "change" && nextChoice === "unresolved") {
+          return { ...s, choice: s.defaultChoice };
+        }
+        return { ...s, choice: nextChoice };
       }),
     }));
   };
 
-  const swapBothOrderForSegment = (conflictId: string) => {
+  const swapBothOrderForSegment = (segmentId: string) => {
     updateCurrentDraft((d) => ({
       ...d,
       segments: d.segments.map((s) => {
-        if (s.kind !== "conflict" || s.id !== conflictId) return s;
+        if (s.kind === "normal" || s.id !== segmentId) return s;
         if (s.choice === "both_ours_first") {
           return { ...s, choice: "both_theirs_first" };
         }
@@ -475,13 +779,13 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
     }));
   };
 
-  const updateCustomLinesForSegment = (conflictId: string, text: string) => {
+  const updateCustomLinesForSegment = (segmentId: string, text: string) => {
     const normalized = text.replace(/\r\n/g, "\n");
     const lines = normalized === "" ? [] : normalized.split("\n");
     updateCurrentDraft((d) => ({
       ...d,
       segments: d.segments.map((s) =>
-        s.kind === "conflict" && s.id === conflictId
+        s.kind !== "normal" && s.id === segmentId
           ? { ...s, choice: "custom", customLines: lines }
           : s
       ),
@@ -492,9 +796,13 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
     updateCurrentDraft((d) => ({
       ...d,
       rawMode: false,
-      segments: d.segments.map((s) =>
-        s.kind === "conflict" ? { ...s, choice } : s
-      ),
+      segments: d.segments.map((s) => {
+        if (s.kind === "conflict") return { ...s, choice };
+        if (s.kind === "change" && choice === "unresolved") {
+          return { ...s, choice: s.defaultChoice };
+        }
+        return s;
+      }),
     }));
   };
 
@@ -910,6 +1218,51 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
                           <ArrowDown className="w-3.5 h-3.5" />
                         </button>
                       </div>
+
+                      {changeSegments.length > 0 && (
+                        <div className="flex items-center gap-1 pl-1.5 border-l border-[#e2e8f0]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowNonConflictChanges((v) => !v)
+                            }
+                            title={
+                              showNonConflictChanges
+                                ? "隐藏非冲突的自动合并修改，仅聚焦真正冲突点"
+                                : "展开查看所有非冲突的自动合并修改点"
+                            }
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-medium border cursor-pointer transition-colors ${
+                              showNonConflictChanges
+                                ? "bg-[#dbeafe] border-[#93c5fd] text-[#1d4ed8]"
+                                : "bg-[#f8fafc] border-[#e2e8f0] hover:bg-[#f1f5f9] text-[#64748b]"
+                            }`}
+                          >
+                            {showNonConflictChanges
+                              ? `隐藏非冲突修改 (${changeSegments.length})`
+                              : `非冲突修改 (${changeSegments.length})`}
+                          </button>
+                          {showNonConflictChanges && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => stepChange(-1)}
+                                title="上一处非冲突修改点"
+                                className="p-1 rounded hover:bg-[#f1f5f9] text-[#475569] cursor-pointer"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => stepChange(1)}
+                                title="下一处非冲突修改点"
+                                className="p-1 rounded hover:bg-[#f1f5f9] text-[#475569] cursor-pointer"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -917,22 +1270,6 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {conflictSegments.length > 0 && !currentDraft.rawMode && (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => applyAllChoice("ours")}
-                        title={`所有冲突点均采用 Ours (${primaryLabels.ours})`}
-                        className="px-2 py-1 rounded bg-[#e0f2fe] hover:bg-[#bae6fd] text-[#0369a1] text-[11px] font-medium cursor-pointer"
-                      >
-                        全部 Ours
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyAllChoice("theirs")}
-                        title={`所有冲突点均采用 Theirs (${primaryLabels.theirs})`}
-                        className="px-2 py-1 rounded bg-[#ede9fe] hover:bg-[#ddd6fe] text-[#6d28d9] text-[11px] font-medium cursor-pointer"
-                      >
-                        全部 Theirs
-                      </button>
                       <button
                         type="button"
                         onClick={() => applyAllChoice("unresolved")}
@@ -1129,9 +1466,14 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
                             OURS · 当前分支 ({primaryLabels.ours})
                           </span>
                         </div>
-                        <span className="text-[10px] text-[#64748b] shrink-0">
-                          点击冲突块左侧勾选
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => applyAllChoice("ours")}
+                          title={`所有冲突点均采用 Ours (${primaryLabels.ours})`}
+                          className="px-2 py-0.5 rounded bg-[#e0f2fe] hover:bg-[#bae6fd] text-[#0369a1] text-[10.5px] font-medium cursor-pointer shrink-0 transition-colors"
+                        >
+                          全部采用 Ours
+                        </button>
                       </div>
                       <div className="px-3 py-1.5 flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
@@ -1140,207 +1482,526 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
                             THEIRS · 传入变更 ({primaryLabels.theirs})
                           </span>
                         </div>
-                        <span className="text-[10px] text-[#64748b] shrink-0">
-                          点击冲突块右侧勾选
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => applyAllChoice("theirs")}
+                          title={`所有冲突点均采用 Theirs (${primaryLabels.theirs})`}
+                          className="px-2 py-0.5 rounded bg-[#ede9fe] hover:bg-[#ddd6fe] text-[#6d28d9] text-[10.5px] font-medium cursor-pointer shrink-0 transition-colors"
+                        >
+                          全部采用 Theirs
+                        </button>
                       </div>
                     </div>
 
                     {/* Unified Vertically Scrollable 2-Column Document */}
                     <div className="flex-1 overflow-y-auto divide-y divide-[#f1f5f9]">
-                      {currentDraft.segments.map((seg, segIdx) => {
-                        if (seg.kind === "normal") {
-                          return (
-                            <NormalCodeRows
-                              key={seg.id}
-                              segment={seg}
-                              startLine={seg.startLine}
-                              isFirst={segIdx === 0}
-                              isLast={
-                                segIdx === currentDraft.segments.length - 1
+                      {(() => {
+                        type TopRenderUnit =
+                          | {
+                              kind: "segment";
+                              seg: ConflictDocumentSegment;
+                              segIdx: number;
+                            }
+                          | {
+                              kind: "folded-non-conflict";
+                              id: string;
+                              segments: (NormalSegment | ChangeSegment)[];
+                              changeCount: number;
+                              lineCount: number;
+                              isFirst: boolean;
+                              isLast: boolean;
+                            };
+
+                        const units: TopRenderUnit[] = [];
+                        const segs = currentDraft.segments;
+
+                        if (showNonConflictChanges || showFullContext) {
+                          segs.forEach((seg, segIdx) => {
+                            units.push({ kind: "segment", seg, segIdx });
+                          });
+                        } else {
+                          let idx = 0;
+                          while (idx < segs.length) {
+                            const seg = segs[idx];
+                            if (
+                              seg.kind === "conflict" ||
+                              (seg.kind === "change" &&
+                                seg.choice !== seg.defaultChoice)
+                            ) {
+                              units.push({
+                                kind: "segment",
+                                seg,
+                                segIdx: idx,
+                              });
+                              idx++;
+                              continue;
+                            }
+                            const runStart = idx;
+                            const run: (NormalSegment | ChangeSegment)[] = [];
+                            let changeCount = 0;
+                            let lineCount = 0;
+                            while (
+                              idx < segs.length &&
+                              segs[idx].kind !== "conflict" &&
+                              !(
+                                segs[idx].kind === "change" &&
+                                (segs[idx] as ChangeSegment).choice !==
+                                  (segs[idx] as ChangeSegment).defaultChoice
+                              )
+                            ) {
+                              const s = segs[idx] as
+                                | NormalSegment
+                                | ChangeSegment;
+                              run.push(s);
+                              if (s.kind === "change") {
+                                changeCount++;
+                                lineCount += Math.max(
+                                  s.oursLines.length,
+                                  s.theirsLines.length
+                                );
+                              } else {
+                                lineCount += s.lines.length;
                               }
-                              expanded={
-                                showFullContext ||
-                                Boolean(expandedNormalIds[seg.id])
-                              }
-                              onExpand={() =>
-                                setExpandedNormalIds((prev) => ({
-                                  ...prev,
-                                  [seg.id]: true,
-                                }))
-                              }
-                              twoColumns
-                            />
-                          );
+                              idx++;
+                            }
+                            if (changeCount === 0 && run.length === 1) {
+                              units.push({
+                                kind: "segment",
+                                seg: run[0],
+                                segIdx: runStart,
+                              });
+                            } else {
+                              units.push({
+                                kind: "folded-non-conflict",
+                                id: `folded-run-${runStart}-${idx}`,
+                                segments: run,
+                                changeCount,
+                                lineCount,
+                                isFirst: runStart === 0,
+                                isLast: idx === segs.length,
+                              });
+                            }
+                          }
                         }
 
-                        const oursChecked = isSideSelected(seg.choice, "ours");
-                        const theirsChecked = isSideSelected(
-                          seg.choice,
-                          "theirs"
-                        );
-                        const isBoth = oursChecked && theirsChecked;
-                        const badge = getChoiceBadge(seg);
-                        const isFocused =
-                          activeConflictIdx === seg.conflictIndex;
-                        const showBase = Boolean(expandedBaseIds[seg.id]);
+                        const renderSingleSegment = (
+                          seg: ConflictDocumentSegment,
+                          segIdx: number
+                        ) => {
+                          if (seg.kind === "normal") {
+                            return (
+                              <NormalCodeRows
+                                key={seg.id}
+                                segment={seg}
+                                startLine={seg.oursStartLine}
+                                rightStartLine={seg.theirsStartLine}
+                                isFirst={segIdx === 0}
+                                isLast={segIdx === segs.length - 1}
+                                expanded={
+                                  showFullContext ||
+                                  Boolean(expandedNormalIds[seg.id])
+                                }
+                                onExpand={() =>
+                                  setExpandedNormalIds((prev) => ({
+                                    ...prev,
+                                    [seg.id]: true,
+                                  }))
+                                }
+                                twoColumns
+                              />
+                            );
+                          }
 
-                        return (
-                          <div
-                            key={seg.id}
-                            ref={(el) => {
-                              compareBlockRefs.current[seg.conflictIndex] = el;
-                            }}
-                            onClick={() =>
-                              setActiveConflictIdx(seg.conflictIndex)
-                            }
-                            className={`my-1.5 mx-1.5 rounded-lg border overflow-hidden transition-shadow ${
-                              isFocused
-                                ? "border-[#0284c7] ring-2 ring-[#0284c7]/20 shadow-sm"
-                                : seg.choice === "unresolved"
-                                ? "border-[#fca5a5] shadow-xs"
-                                : "border-[#cbd5e1]"
-                            }`}
-                          >
-                            {/* Conflict Chunk Control Bar */}
-                            <div
-                              className={`px-2.5 py-1.5 border-b flex items-center justify-between gap-2 flex-wrap ${
-                                seg.choice === "unresolved"
-                                  ? "bg-[#fef2f2]/80 border-[#fecaca]"
-                                  : "bg-[#f8fafc] border-[#e2e8f0]"
-                              }`}
-                            >
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono text-[11px] font-bold text-[#0b1c30]">
-                                  冲突 #{seg.conflictIndex + 1}
-                                </span>
-                                <span className="font-mono text-[10px] text-[#64748b]">
-                                  第 {seg.startLine}–{seg.endLine} 行
-                                </span>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${badge.className}`}
-                                >
-                                  {badge.label}
-                                </span>
-                              </div>
+                          if (seg.kind === "change") {
+                            const isOursOrigin = seg.origin === "ours";
+                            const isTheirsOrigin = seg.origin === "theirs";
+                            const isFocusedChange =
+                              activeChangeIdx === seg.changeIndex;
+                            const isOverridden =
+                              seg.choice !== seg.defaultChoice;
+                            const showBase = Boolean(expandedBaseIds[seg.id]);
+                            const rows = diffRowsBySegmentId[seg.id] ?? [];
+                            const oursSelected = isSideSelected(
+                              seg.choice,
+                              "ours"
+                            );
+                            const theirsSelected = isSideSelected(
+                              seg.choice,
+                              "theirs"
+                            );
 
-                              <div className="flex items-center gap-1 flex-wrap">
-                                {isBoth && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      swapBothOrderForSegment(seg.id);
-                                    }}
-                                    title="切换 Ours 与 Theirs 的先后拼接顺序"
-                                    className="px-2 py-0.5 rounded bg-white border border-[#99f6e4] hover:bg-[#f0fdfa] text-[#0f766e] text-[10.5px] font-medium flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <ArrowLeftRight className="w-3 h-3" />
-                                    {seg.choice === "both_ours_first"
-                                      ? "Ours 在前"
-                                      : "Theirs 在前"}
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSegmentChoice(seg.id, "neither");
-                                  }}
-                                  className={`px-2 py-0.5 rounded border text-[10.5px] font-medium cursor-pointer ${
-                                    seg.choice === "neither"
-                                      ? "bg-[#334155] border-[#334155] text-white"
-                                      : "bg-white border-[#e2e8f0] hover:bg-[#f1f5f9] text-[#475569]"
-                                  }`}
-                                >
-                                  都不保留
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSegmentChoice(seg.id, "custom");
-                                    resultBlockRefs.current[
-                                      seg.conflictIndex
-                                    ]?.scrollIntoView({
-                                      behavior: "smooth",
-                                      block: "center",
-                                    });
-                                  }}
-                                  className={`px-2 py-0.5 rounded border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer ${
-                                    seg.choice === "custom"
-                                      ? "bg-[#d97706] border-[#d97706] text-white"
-                                      : "bg-white border-[#e2e8f0] hover:bg-[#f1f5f9] text-[#475569]"
-                                  }`}
-                                >
-                                  <Edit3 className="w-3 h-3" />
-                                  手改此块
-                                </button>
-                                {seg.choice !== "unresolved" && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setSegmentChoice(seg.id, "unresolved");
-                                    }}
-                                    className="px-1.5 py-0.5 rounded bg-white border border-[#e2e8f0] hover:bg-[#f1f5f9] text-[#64748b] text-[10.5px] cursor-pointer"
-                                  >
-                                    重置
-                                  </button>
-                                )}
-                              </div>
-                            </div>
+                            const borderCls = isFocusedChange
+                              ? "border-[#0284c7] ring-2 ring-[#0284c7]/20 shadow-xs"
+                              : isOursOrigin
+                              ? "border-[#bae6fd]"
+                              : isTheirsOrigin
+                              ? "border-[#ddd6fe]"
+                              : "border-[#cbd5e1]";
+                            const headerBg = isOursOrigin
+                              ? "bg-[#f0f9ff]/90 border-[#e0f2fe]"
+                              : isTheirsOrigin
+                              ? "bg-[#faf5ff]/90 border-[#ede9fe]"
+                              : "bg-[#f8fafc] border-[#e2e8f0]";
+                            const originLabel = isOursOrigin
+                              ? "Ours 修改"
+                              : isTheirsOrigin
+                              ? "Theirs 修改"
+                              : "双方相同修改";
+                            const originBadgeCls = isOursOrigin
+                              ? "bg-[#e0f2fe] text-[#0369a1] border-[#bae6fd]"
+                              : isTheirsOrigin
+                              ? "bg-[#ede9fe] text-[#6d28d9] border-[#ddd6fe]"
+                              : "bg-[#f1f5f9] text-[#475569] border-[#cbd5e1]";
 
-                            {/* Optional Base (diff3 ancestor) collapsible bar */}
-                            {(seg.baseLines.length > 0 || seg.baseLabel) && (
-                              <div className="border-b border-[#e2e8f0] bg-[#fffbeb]/70">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setExpandedBaseIds((prev) => ({
-                                      ...prev,
-                                      [seg.id]: !prev[seg.id],
-                                    }));
-                                  }}
-                                  className="w-full px-2.5 py-1 text-left text-[10.5px] text-[#92400e] hover:bg-[#fef3c7]/60 flex items-center justify-between cursor-pointer"
+                            return (
+                              <div
+                                key={seg.id}
+                                ref={(el) => {
+                                  compareChangeRefs.current[seg.changeIndex] =
+                                    el;
+                                }}
+                                onClick={() =>
+                                  setActiveChangeIdx(seg.changeIndex)
+                                }
+                                className={`my-1.5 mx-1.5 rounded-lg border overflow-hidden transition-shadow ${borderCls}`}
+                              >
+                                <div
+                                  className={`px-2.5 py-1 border-b flex items-center justify-between gap-2 flex-wrap ${headerBg}`}
                                 >
-                                  <span>
-                                    共同祖先 Base ({seg.baseLabel || "ancestor"} ·{" "}
-                                    {seg.baseLines.length} 行)
-                                  </span>
-                                  <span>{showBase ? "收起" : "查看"}</span>
-                                </button>
-                                {showBase && (
-                                  <pre className="px-3 py-1.5 font-mono text-[11px] leading-[18px] text-[#78350f] bg-[#fffbeb] border-t border-[#fde68a] overflow-x-auto whitespace-pre">
-                                    {seg.baseLines.join("\n") || "(空)"}
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-mono text-[11px] font-semibold text-[#0b1c30]">
+                                      非冲突修改 #{seg.changeIndex + 1}
+                                    </span>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${originBadgeCls}`}
+                                    >
+                                      {originLabel}
+                                    </span>
+                                    <span className="text-[10px] text-[#64748b]">
+                                      {isOverridden
+                                        ? `已手动切换 (${
+                                            seg.choice === "ours"
+                                              ? "Ours"
+                                              : seg.choice === "theirs"
+                                              ? "Theirs"
+                                              : seg.choice === "neither"
+                                              ? "不保留"
+                                              : "自定义"
+                                          })`
+                                        : "无冲突 · 已自动合并"}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex items-center gap-1 flex-wrap">
+                                    {isOverridden && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setSegmentChoice(
+                                            seg.id,
+                                            seg.defaultChoice
+                                          );
+                                        }}
+                                        className="px-1.5 py-0.5 rounded bg-white border border-[#e2e8f0] hover:bg-[#f1f5f9] text-[#64748b] text-[10px] cursor-pointer"
+                                      >
+                                        恢复默认
+                                      </button>
+                                    )}
+                                    {seg.baseLines.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setExpandedBaseIds((prev) => ({
+                                            ...prev,
+                                            [seg.id]: !prev[seg.id],
+                                          }));
+                                        }}
+                                        className="px-1.5 py-0.5 rounded bg-white border border-[#fde68a] hover:bg-[#fffbeb] text-[#92400e] text-[10px] cursor-pointer"
+                                      >
+                                        {showBase ? "收起 Base" : "Base"}
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {showBase && seg.baseLines.length > 0 && (
+                                  <pre className="px-3 py-1.5 font-mono text-[11px] leading-[18px] text-[#78350f] bg-[#fffbeb] border-b border-[#fde68a] overflow-x-auto whitespace-pre">
+                                    {seg.baseLines.join("\n")}
                                   </pre>
                                 )}
-                              </div>
-                            )}
 
-                            {/* Side-by-Side Interactive Ours vs Theirs Columns */}
-                            <div className="grid grid-cols-2 divide-x divide-[#e2e8f0]">
-                              {/* Left Side (Ours) */}
+                                {/* Side-aligned Ours (left) / Theirs (right) selection buttons */}
+                                <div className="grid grid-cols-2 divide-x divide-[#e2e8f0] border-b border-[#e2e8f0]">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSegmentChoice(seg.id, "ours");
+                                    }}
+                                    className={`px-2.5 py-1 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
+                                      seg.choice === "ours"
+                                        ? "bg-[#e0f2fe] text-[#0369a1]"
+                                        : "bg-[#f8fafc] hover:bg-[#f0f9ff] text-[#64748b] hover:text-[#0284c7]"
+                                    }`}
+                                  >
+                                    <span className="flex items-center gap-1.5 text-[10.5px] font-semibold">
+                                      <span
+                                        className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 ${
+                                          seg.choice === "ours"
+                                            ? "bg-[#0284c7] border-[#0284c7] text-white"
+                                            : "bg-white border-[#cbd5e1]"
+                                        }`}
+                                      >
+                                        {seg.choice === "ours" && (
+                                          <Check className="w-2.5 h-2.5" />
+                                        )}
+                                      </span>
+                                      采用 Ours ({primaryLabels.ours})
+                                    </span>
+                                    <span className="font-mono text-[10px] opacity-75">
+                                      {seg.oursLines.length} 行
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSegmentChoice(seg.id, "theirs");
+                                    }}
+                                    className={`px-2.5 py-1 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
+                                      seg.choice === "theirs"
+                                        ? "bg-[#ede9fe] text-[#6d28d9]"
+                                        : "bg-[#f8fafc] hover:bg-[#faf5ff] text-[#64748b] hover:text-[#7c3aed]"
+                                    }`}
+                                  >
+                                    <span className="flex items-center gap-1.5 text-[10.5px] font-semibold">
+                                      <span
+                                        className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 ${
+                                          seg.choice === "theirs"
+                                            ? "bg-[#7c3aed] border-[#7c3aed] text-white"
+                                            : "bg-white border-[#cbd5e1]"
+                                        }`}
+                                      >
+                                        {seg.choice === "theirs" && (
+                                          <Check className="w-2.5 h-2.5" />
+                                        )}
+                                      </span>
+                                      采用 Theirs ({primaryLabels.theirs})
+                                    </span>
+                                    <span className="font-mono text-[10px] opacity-75">
+                                      {seg.theirsLines.length} 行
+                                    </span>
+                                  </button>
+                                </div>
+
+                                <AlignedDiffRows
+                                  rows={rows}
+                                  changeOrigin={seg.origin}
+                                  oursDimmed={
+                                    !oursSelected && seg.choice !== "custom"
+                                  }
+                                  theirsDimmed={
+                                    !theirsSelected && seg.choice !== "custom"
+                                  }
+                                  oursStrike={
+                                    !oursSelected &&
+                                    seg.choice !== "custom" &&
+                                    isOursOrigin
+                                  }
+                                  theirsStrike={
+                                    !theirsSelected &&
+                                    seg.choice !== "custom" &&
+                                    isTheirsOrigin
+                                  }
+                                />
+                              </div>
+                            );
+                          }
+
+                          const oursChecked = isSideSelected(
+                            seg.choice,
+                            "ours"
+                          );
+                          const theirsChecked = isSideSelected(
+                            seg.choice,
+                            "theirs"
+                          );
+                          const isBoth = oursChecked && theirsChecked;
+                          const badge = getChoiceBadge(seg);
+                          const isFocused =
+                            activeConflictIdx === seg.conflictIndex;
+                          const showBase = Boolean(expandedBaseIds[seg.id]);
+                          const rows = diffRowsBySegmentId[seg.id] ?? [];
+
+                          return (
+                            <div
+                              key={seg.id}
+                              ref={(el) => {
+                                compareBlockRefs.current[seg.conflictIndex] =
+                                  el;
+                              }}
+                              onClick={() => {
+                                setActiveConflictIdx(seg.conflictIndex);
+                                setActiveChangeIdx(-1);
+                              }}
+                              className={`my-1.5 mx-1.5 rounded-lg border overflow-hidden transition-shadow ${
+                                isFocused
+                                  ? "border-[#0284c7] ring-2 ring-[#0284c7]/20 shadow-sm"
+                                  : seg.choice === "unresolved"
+                                  ? "border-[#fca5a5] shadow-xs"
+                                  : "border-[#cbd5e1]"
+                              }`}
+                            >
+                              {/* Conflict Chunk Control Bar */}
                               <div
-                                className={`flex flex-col min-w-0 transition-colors ${
-                                  oursChecked
-                                    ? "bg-[#f0f9ff]/80"
-                                    : seg.choice === "unresolved"
-                                    ? "bg-[#f0f9ff]/35"
-                                    : "bg-[#f8fafc] opacity-65"
+                                className={`px-2.5 py-1.5 border-b flex items-center justify-between gap-2 flex-wrap ${
+                                  seg.choice === "unresolved"
+                                    ? "bg-[#fef2f2]/80 border-[#fecaca]"
+                                    : "bg-[#f8fafc] border-[#e2e8f0]"
                                 }`}
                               >
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-[11px] font-bold text-[#0b1c30]">
+                                    冲突 #{seg.conflictIndex + 1}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-[#64748b]">
+                                    Ours 第 {seg.oursStartLine} 行 · Theirs 第{" "}
+                                    {seg.theirsStartLine} 行
+                                  </span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${badge.className}`}
+                                  >
+                                    {badge.label}
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center gap-1 flex-wrap">
+                                  <AITool kind="conflict" label="AI 合并" repoPath={repo.path}
+                                    input={() => {
+                                      const prev = segs[segIdx-1];
+                                      const next = segs[segIdx+1];
+                                      return {conflict: {
+                                        path: selectedPath ?? "",
+                                        base: seg.baseLines, ours: seg.oursLines, theirs: seg.theirsLines,
+                                        before: prev?.kind === "normal" ? prev.lines.slice(-8) : [],
+                                        after: next?.kind === "normal" ? next.lines.slice(0,8) : [],
+                                      }};
+                                    }}
+                                    onApply={result => {
+                                      if (result.merged === null) return;
+                                      updateCustomLinesForSegment(seg.id, result.merged);
+                                      setActiveConflictIdx(seg.conflictIndex);
+                                      requestAnimationFrame(() => resultBlockRefs.current[seg.conflictIndex]?.scrollIntoView({block:"center"}));
+                                    }} />
+                                  {isBoth && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        swapBothOrderForSegment(seg.id);
+                                      }}
+                                      title="切换 Ours 与 Theirs 的先后拼接顺序"
+                                      className="px-2 py-0.5 rounded bg-white border border-[#99f6e4] hover:bg-[#f0fdfa] text-[#0f766e] text-[10.5px] font-medium flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <ArrowLeftRight className="w-3 h-3" />
+                                      {seg.choice === "both_ours_first"
+                                        ? "Ours 在前"
+                                        : "Theirs 在前"}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSegmentChoice(seg.id, "neither");
+                                    }}
+                                    className={`px-2 py-0.5 rounded border text-[10.5px] font-medium cursor-pointer ${
+                                      seg.choice === "neither"
+                                        ? "bg-[#334155] border-[#334155] text-white"
+                                        : "bg-white border-[#e2e8f0] hover:bg-[#f1f5f9] text-[#475569]"
+                                    }`}
+                                  >
+                                    都不保留
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSegmentChoice(seg.id, "custom");
+                                      resultBlockRefs.current[
+                                        seg.conflictIndex
+                                      ]?.scrollIntoView({
+                                        behavior: "smooth",
+                                        block: "center",
+                                      });
+                                    }}
+                                    className={`px-2 py-0.5 rounded border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer ${
+                                      seg.choice === "custom"
+                                        ? "bg-[#d97706] border-[#d97706] text-white"
+                                        : "bg-white border-[#e2e8f0] hover:bg-[#f1f5f9] text-[#475569]"
+                                    }`}
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    手改此块
+                                  </button>
+                                  {seg.choice !== "unresolved" && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setSegmentChoice(seg.id, "unresolved");
+                                      }}
+                                      className="px-1.5 py-0.5 rounded bg-white border border-[#e2e8f0] hover:bg-[#f1f5f9] text-[#64748b] text-[10.5px] cursor-pointer"
+                                    >
+                                      重置
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Optional Base (3-way ancestor) collapsible bar */}
+                              {(seg.baseLines.length > 0 || seg.baseLabel) && (
+                                <div className="border-b border-[#e2e8f0] bg-[#fffbeb]/70">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setExpandedBaseIds((prev) => ({
+                                        ...prev,
+                                        [seg.id]: !prev[seg.id],
+                                      }));
+                                    }}
+                                    className="w-full px-2.5 py-1 text-left text-[10.5px] text-[#92400e] hover:bg-[#fef3c7]/60 flex items-center justify-between cursor-pointer"
+                                  >
+                                    <span>
+                                      共同祖先 Base (
+                                      {seg.baseLabel || "ancestor"} ·{" "}
+                                      {seg.baseLines.length} 行)
+                                    </span>
+                                    <span>{showBase ? "收起" : "查看"}</span>
+                                  </button>
+                                  {showBase && (
+                                    <pre className="px-3 py-1.5 font-mono text-[11px] leading-[18px] text-[#78350f] bg-[#fffbeb] border-t border-[#fde68a] overflow-x-auto whitespace-pre">
+                                      {seg.baseLines.join("\n") || "(空)"}
+                                    </pre>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* Side-by-Side Interactive Ours vs Theirs Header Checkboxes */}
+                              <div className="grid grid-cols-2 divide-x divide-[#e2e8f0] border-b border-[#e2e8f0]">
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     toggleSideForSegment(seg.id, "ours");
                                   }}
-                                  className={`px-2.5 py-1 border-b flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
+                                  className={`px-2.5 py-1 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
                                     oursChecked
-                                      ? "bg-[#e0f2fe] border-[#bae6fd] text-[#0369a1]"
-                                      : "bg-[#f0f9ff]/70 hover:bg-[#e0f2fe]/70 border-[#e2e8f0] text-[#0284c7]"
+                                      ? "bg-[#e0f2fe] text-[#0369a1]"
+                                      : "bg-[#f0f9ff]/70 hover:bg-[#e0f2fe]/70 text-[#0284c7]"
                                   }`}
                                 >
                                   <span className="flex items-center gap-1.5 text-[11px] font-semibold truncate">
@@ -1361,57 +2022,16 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
                                     {seg.oursLines.length} 行
                                   </span>
                                 </button>
-                                <div className="overflow-x-auto py-1 font-mono text-[11.5px] leading-[19px]">
-                                  {seg.oursLines.length === 0 ? (
-                                    <div className="px-3 py-1.5 text-[11px] italic text-[#94a3b8]">
-                                      (空 — 此分支删除了该段代码)
-                                    </div>
-                                  ) : (
-                                    seg.oursLines.map((line, i) => (
-                                      <div
-                                        key={i}
-                                        className="flex hover:bg-[#e0f2fe]/40"
-                                      >
-                                        <span className="w-9 shrink-0 select-none text-right pr-2 text-[#0284c7]/70">
-                                          {seg.startLine + 1 + i}
-                                        </span>
-                                        <pre
-                                          className={`px-2 whitespace-pre text-[#0b1c30] ${
-                                            seg.choice !== "unresolved" &&
-                                            !oursChecked &&
-                                            seg.choice !== "custom"
-                                              ? "line-through text-[#94a3b8]"
-                                              : ""
-                                          }`}
-                                        >
-                                          {line || " "}
-                                        </pre>
-                                      </div>
-                                    ))
-                                  )}
-                                </div>
-                              </div>
-
-                              {/* Right Side (Theirs) */}
-                              <div
-                                className={`flex flex-col min-w-0 transition-colors ${
-                                  theirsChecked
-                                    ? "bg-[#faf5ff]/90"
-                                    : seg.choice === "unresolved"
-                                    ? "bg-[#faf5ff]/40"
-                                    : "bg-[#f8fafc] opacity-65"
-                                }`}
-                              >
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     toggleSideForSegment(seg.id, "theirs");
                                   }}
-                                  className={`px-2.5 py-1 border-b flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
+                                  className={`px-2.5 py-1 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
                                     theirsChecked
-                                      ? "bg-[#ede9fe] border-[#ddd6fe] text-[#6d28d9]"
-                                      : "bg-[#faf5ff]/80 hover:bg-[#ede9fe]/70 border-[#e2e8f0] text-[#7c3aed]"
+                                      ? "bg-[#ede9fe] text-[#6d28d9]"
+                                      : "bg-[#faf5ff]/80 hover:bg-[#ede9fe]/70 text-[#7c3aed]"
                                   }`}
                                 >
                                   <span className="flex items-center gap-1.5 text-[11px] font-semibold truncate">
@@ -1426,55 +2046,173 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
                                         <Check className="w-2.5 h-2.5" />
                                       )}
                                     </span>
-                                    采用 Theirs (
-                                    {seg.theirsLabel || "Incoming"})
+                                    采用 Theirs ({seg.theirsLabel || "Incoming"}
+                                    )
                                   </span>
                                   <span className="font-mono text-[10px] opacity-80 shrink-0">
                                     {seg.theirsLines.length} 行
                                   </span>
                                 </button>
-                                <div className="overflow-x-auto py-1 font-mono text-[11.5px] leading-[19px]">
-                                  {seg.theirsLines.length === 0 ? (
-                                    <div className="px-3 py-1.5 text-[11px] italic text-[#94a3b8]">
-                                      (空 — 传入分支删除了该段代码)
-                                    </div>
-                                  ) : (
-                                    seg.theirsLines.map((line, i) => (
-                                      <div
-                                        key={i}
-                                        className="flex hover:bg-[#ede9fe]/40"
-                                      >
-                                        <span className="w-9 shrink-0 select-none text-right pr-2 text-[#7c3aed]/70">
-                                          {seg.startLine +
-                                            1 +
-                                            seg.oursLines.length +
-                                            (seg.baseLines.length > 0 ||
-                                            seg.baseLabel
-                                              ? seg.baseLines.length + 1
-                                              : 0) +
-                                            1 +
-                                            i}
-                                        </span>
-                                        <pre
-                                          className={`px-2 whitespace-pre text-[#0b1c30] ${
-                                            seg.choice !== "unresolved" &&
-                                            !theirsChecked &&
-                                            seg.choice !== "custom"
-                                              ? "line-through text-[#94a3b8]"
-                                              : ""
-                                          }`}
-                                        >
-                                          {line || " "}
-                                        </pre>
-                                      </div>
-                                    ))
-                                  )}
-                                </div>
                               </div>
+
+                              {/* Aligned Side-by-Side Diff Rows with Intra-line Highlights */}
+                              {seg.oursLines.length === 0 &&
+                              seg.theirsLines.length === 0 ? (
+                                <div className="grid grid-cols-2 divide-x divide-[#e2e8f0] text-[11px] italic text-[#94a3b8]">
+                                  <div className="px-3 py-1.5">(空)</div>
+                                  <div className="px-3 py-1.5">(空)</div>
+                                </div>
+                              ) : (
+                                <AlignedDiffRows
+                                  rows={rows}
+                                  oursDimmed={
+                                    seg.choice !== "unresolved" &&
+                                    !oursChecked &&
+                                    seg.choice !== "custom"
+                                  }
+                                  theirsDimmed={
+                                    seg.choice !== "unresolved" &&
+                                    !theirsChecked &&
+                                    seg.choice !== "custom"
+                                  }
+                                  oursStrike={
+                                    seg.choice !== "unresolved" &&
+                                    !oursChecked &&
+                                    seg.choice !== "custom"
+                                  }
+                                  theirsStrike={
+                                    seg.choice !== "unresolved" &&
+                                    !theirsChecked &&
+                                    seg.choice !== "custom"
+                                  }
+                                />
+                              )}
                             </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        };
+
+                        return units.map((unit) => {
+                          if (unit.kind === "segment") {
+                            return renderSingleSegment(unit.seg, unit.segIdx);
+                          }
+
+                          const isExpanded = Boolean(
+                            expandedNormalIds[unit.id]
+                          );
+                          if (isExpanded) {
+                            return (
+                              <React.Fragment key={unit.id}>
+                                {unit.segments.map((s) =>
+                                  renderSingleSegment(s, segs.indexOf(s))
+                                )}
+                              </React.Fragment>
+                            );
+                          }
+
+                          const firstSeg = unit.segments[0];
+                          const lastSeg =
+                            unit.segments[unit.segments.length - 1];
+                          const topContext =
+                            !unit.isFirst && firstSeg.kind === "normal"
+                              ? firstSeg.lines.slice(0, 3).map((line, i) => ({
+                                  line,
+                                  lNo: firstSeg.oursStartLine + i,
+                                  rNo: firstSeg.theirsStartLine + i,
+                                }))
+                              : [];
+                          const bottomContext =
+                            !unit.isLast && lastSeg.kind === "normal"
+                              ? lastSeg.lines.slice(-3).map((line, i, arr) => ({
+                                  line,
+                                  lNo:
+                                    lastSeg.oursStartLine +
+                                    (lastSeg.lines.length - arr.length) +
+                                    i,
+                                  rNo:
+                                    lastSeg.theirsStartLine +
+                                    (lastSeg.lines.length - arr.length) +
+                                    i,
+                                }))
+                              : [];
+                          const hiddenLines = Math.max(
+                            0,
+                            unit.lineCount -
+                              topContext.length -
+                              bottomContext.length
+                          );
+
+                          return (
+                            <div key={unit.id}>
+                              {topContext.map(({ line, lNo, rNo }) => (
+                                <div
+                                  key={`t-${lNo}-${rNo}`}
+                                  className="grid grid-cols-2 divide-x divide-[#e2e8f0] font-mono text-[11.5px] leading-[19px] hover:bg-[#f8fafc]"
+                                >
+                                  <div className="flex min-w-0">
+                                    <span className="w-10 shrink-0 select-none text-right pr-2 text-[#94a3b8] bg-[#f8fafc]/70 border-r border-[#f1f5f9]">
+                                      {lNo}
+                                    </span>
+                                    <span className="w-4 shrink-0 select-none" />
+                                    <pre className="px-1.5 whitespace-pre overflow-hidden text-ellipsis text-[#334155]">
+                                      {line || " "}
+                                    </pre>
+                                  </div>
+                                  <div className="flex min-w-0">
+                                    <span className="w-10 shrink-0 select-none text-right pr-2 text-[#94a3b8] bg-[#f8fafc]/70 border-r border-[#f1f5f9]">
+                                      {rNo}
+                                    </span>
+                                    <span className="w-4 shrink-0 select-none" />
+                                    <pre className="px-1.5 whitespace-pre overflow-hidden text-ellipsis text-[#334155]">
+                                      {line || " "}
+                                    </pre>
+                                  </div>
+                                </div>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedNormalIds((prev) => ({
+                                    ...prev,
+                                    [unit.id]: true,
+                                  }))
+                                }
+                                className="w-full py-1 px-3 bg-[#f8fafc] hover:bg-[#f1f5f9] border-y border-[#e2e8f0] text-[11px] text-[#64748b] hover:text-[#0284c7] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                              >
+                                <UnfoldVertical className="w-3.5 h-3.5" />
+                                <span>
+                                  展开 {hiddenLines} 行未冲突代码（含{" "}
+                                  {unit.changeCount} 处已自动合并的非冲突修改）
+                                </span>
+                              </button>
+                              {bottomContext.map(({ line, lNo, rNo }) => (
+                                <div
+                                  key={`b-${lNo}-${rNo}`}
+                                  className="grid grid-cols-2 divide-x divide-[#e2e8f0] font-mono text-[11.5px] leading-[19px] hover:bg-[#f8fafc]"
+                                >
+                                  <div className="flex min-w-0">
+                                    <span className="w-10 shrink-0 select-none text-right pr-2 text-[#94a3b8] bg-[#f8fafc]/70 border-r border-[#f1f5f9]">
+                                      {lNo}
+                                    </span>
+                                    <span className="w-4 shrink-0 select-none" />
+                                    <pre className="px-1.5 whitespace-pre overflow-hidden text-ellipsis text-[#334155]">
+                                      {line || " "}
+                                    </pre>
+                                  </div>
+                                  <div className="flex min-w-0">
+                                    <span className="w-10 shrink-0 select-none text-right pr-2 text-[#94a3b8] bg-[#f8fafc]/70 border-r border-[#f1f5f9]">
+                                      {rNo}
+                                    </span>
+                                    <span className="w-4 shrink-0 select-none" />
+                                    <pre className="px-1.5 whitespace-pre overflow-hidden text-ellipsis text-[#334155]">
+                                      {line || " "}
+                                    </pre>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        });
+                      })()}
                     </div>
                   </div>
 
@@ -1545,6 +2283,98 @@ export const ConflictView: React.FC<ConflictViewProps> = ({
                                 }))
                               }
                             />
+                          );
+                        }
+
+                        if (seg.kind === "change") {
+                          const outLines = getSegmentResolvedLines(seg);
+                          const isOverridden = seg.choice !== seg.defaultChoice;
+                          if (!showNonConflictChanges && !isOverridden) {
+                            if (outLines.length === 0) return null;
+                            return (
+                              <div
+                                key={`res-${seg.id}`}
+                                className="font-mono text-[11.5px] leading-[19px]"
+                              >
+                                {outLines.map((line, i) => (
+                                  <div
+                                    key={i}
+                                    className="flex hover:bg-[#f8fafc]"
+                                  >
+                                    <span className="w-11 shrink-0 select-none text-right pr-2.5 text-[#94a3b8] bg-[#f8fafc]/70 border-r border-[#f1f5f9]">
+                                      {outStartLine + i}
+                                    </span>
+                                    <pre className="px-3 whitespace-pre-wrap break-all text-[#334155] flex-1">
+                                      {line || " "}
+                                    </pre>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          }
+
+                          const accentClass =
+                            outLines.length === 0
+                              ? "border-l-[#ef4444] bg-[#fef2f2]/35"
+                              : "border-l-[#22c55e] bg-[#f0fdf4]/40";
+
+                          return (
+                            <div
+                              key={`res-${seg.id}`}
+                              ref={(el) => {
+                                resultChangeRefs.current[seg.changeIndex] = el;
+                              }}
+                              className={`border-l-[3px] ${accentClass}`}
+                            >
+                              <div className="px-3 py-0.5 flex items-center justify-between gap-2 border-b border-[#f1f5f9]">
+                                <button
+                                  type="button"
+                                  onClick={() => jumpToChange(seg.changeIndex)}
+                                  className="flex items-center gap-1.5 text-[10px] font-medium text-[#475569] hover:text-[#16a34a] cursor-pointer"
+                                >
+                                  <span className="font-mono font-semibold">
+                                    非冲突修改 #{seg.changeIndex + 1}
+                                  </span>
+                                  <span className="text-[#64748b]">
+                                    {seg.origin === "ours"
+                                      ? "Ours 修改"
+                                      : seg.origin === "theirs"
+                                      ? "Theirs 修改"
+                                      : "双方相同修改"}
+                                  </span>
+                                </button>
+                                <span className="text-[10px] text-[#64748b]">
+                                  {isOverridden
+                                    ? `已切换为 ${
+                                        seg.choice === "ours"
+                                          ? "Ours"
+                                          : "Theirs"
+                                      }`
+                                    : "自动合并"}
+                                </span>
+                              </div>
+                              {outLines.length === 0 ? (
+                                <div className="px-3 py-1 text-[10.5px] italic text-[#dc2626]">
+                                  (此修改删除了该段代码 · 0 行)
+                                </div>
+                              ) : (
+                                <div className="py-0.5 font-mono text-[11.5px] leading-[19px]">
+                                  {outLines.map((line, i) => (
+                                    <div
+                                      key={i}
+                                      className="flex hover:bg-black/[0.02]"
+                                    >
+                                      <span className="w-11 shrink-0 select-none text-right pr-2.5 text-[#16a34a]/80 border-r border-[#e2e8f0]/70">
+                                        {outStartLine + i}
+                                      </span>
+                                      <pre className="px-3 whitespace-pre-wrap break-all text-[#0b1c30] flex-1">
+                                        {line || " "}
+                                      </pre>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
                           );
                         }
 

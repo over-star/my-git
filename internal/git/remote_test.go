@@ -65,3 +65,72 @@ func TestRemoteProgressAndCancel(t *testing.T) {
 		t.Fatalf("expected final CANCELLED progress event, got %+v", cancelEvents)
 	}
 }
+
+func TestGetConflictFileThreeWayStages(t *testing.T) {
+	ctx := context.Background()
+	_, workLoc := initTempRepo(t)
+
+	baseText := "line1\nline2\nline3\nline4\nline5\nline6\nline7\n"
+	writeRepoTestFile(t, workLoc, "app.txt", baseText)
+	if err := StageFile(ctx, workLoc, "app.txt"); err != nil {
+		t.Fatalf("stage base failed: %v", err)
+	}
+	if res, err := Commit(ctx, workLoc, "base", "", false); err != nil || !res.Success {
+		t.Fatalf("commit base failed: %v %+v", err, res)
+	}
+
+	// Create feature branch with a non-conflicting change on line 6 AND a conflicting change on line 3
+	if _, stderr, err := RunGit(ctx, workLoc, "checkout", "-b", "feature"); err != nil {
+		t.Fatalf("checkout -b feature failed: %s (%v)", stderr, err)
+	}
+	theirsText := "line1\nline2\nline3-theirs\nline4\nline5\nline6-theirs\nline7\n"
+	writeRepoTestFile(t, workLoc, "app.txt", theirsText)
+	if err := StageFile(ctx, workLoc, "app.txt"); err != nil {
+		t.Fatalf("stage theirs failed: %v", err)
+	}
+	if res, err := Commit(ctx, workLoc, "theirs changes", "", false); err != nil || !res.Success {
+		t.Fatalf("commit theirs failed: %v %+v", err, res)
+	}
+
+	// Switch back to initial branch and make a non-conflicting change on line 1 AND a conflicting change on line 3
+	if _, stderr, err := RunGit(ctx, workLoc, "checkout", "-"); err != nil {
+		t.Fatalf("checkout - failed: %s (%v)", stderr, err)
+	}
+	oursText := "line1-ours\nline2\nline3-ours\nline4\nline5\nline6\nline7\n"
+	writeRepoTestFile(t, workLoc, "app.txt", oursText)
+	if err := StageFile(ctx, workLoc, "app.txt"); err != nil {
+		t.Fatalf("stage ours failed: %v", err)
+	}
+	if res, err := Commit(ctx, workLoc, "ours changes", "", false); err != nil || !res.Success {
+		t.Fatalf("commit ours failed: %v %+v", err, res)
+	}
+
+	// Merge feature -> produces conflict on line 3, while lines 1 and 6 are auto-merged non-conflicting changes
+	mergeRes, err := MergeBranch(ctx, workLoc, "feature")
+	if err != nil {
+		t.Fatalf("MergeBranch returned unexpected error: %v", err)
+	}
+	if mergeRes.Success || mergeRes.ErrorCode != "CONFLICT" {
+		t.Fatalf("expected CONFLICT merge result, got %+v", mergeRes)
+	}
+
+	cf, err := GetConflictFile(ctx, workLoc, "app.txt")
+	if err != nil {
+		t.Fatalf("GetConflictFile failed: %v", err)
+	}
+	if !cf.HasBase || !cf.HasOurs || !cf.HasTheirs {
+		t.Fatalf("expected all 3 stages to be present, got hasBase=%v hasOurs=%v hasTheirs=%v", cf.HasBase, cf.HasOurs, cf.HasTheirs)
+	}
+	if cf.BaseContent != baseText {
+		t.Fatalf("BaseContent mismatch:\ngot:  %q\nwant: %q", cf.BaseContent, baseText)
+	}
+	if cf.OursContent != oursText {
+		t.Fatalf("OursContent mismatch:\ngot:  %q\nwant: %q", cf.OursContent, oursText)
+	}
+	if cf.TheirsContent != theirsText {
+		t.Fatalf("TheirsContent mismatch:\ngot:  %q\nwant: %q", cf.TheirsContent, theirsText)
+	}
+	if !cf.HasConflicts || len(cf.Blocks) != 1 {
+		t.Fatalf("expected 1 conflict block, got hasConflicts=%v len=%d", cf.HasConflicts, len(cf.Blocks))
+	}
+}

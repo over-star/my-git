@@ -10,6 +10,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"gitpulse/internal/ai"
 	"gitpulse/internal/git"
 	"gitpulse/internal/store"
 )
@@ -65,6 +66,7 @@ func main() {
 		Description: "Lightweight Windows & WSL2 Git GUI Client",
 		Services: []application.Service{
 			application.NewService(gitService),
+			application.NewService(ai.NewService(st, gitService.withCmdEcho)),
 			application.NewService(updateService),
 		},
 		Assets: application.AssetOptions{

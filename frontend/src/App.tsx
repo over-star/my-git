@@ -52,6 +52,7 @@ import { ConflictView } from "./components/ConflictView";
 import { SplitHandle } from "./components/SplitHandle";
 import { UpdateModal } from "./components/UpdateModal";
 import { AppSettingsModal } from "./components/AppSettingsModal";
+import { AITool } from "./components/ai/AITool";
 import {
   DEFAULT_LAYOUT,
   LayoutPrefs,
@@ -2901,7 +2902,7 @@ export function App() {
           )}
           <button
             onClick={() => setSettingsModalOpen(true)}
-            title="软件设置（字体大小 / 检查更新 / Git 全局配置）"
+            title="软件设置（AI 配置 / 字体大小 / 检查更新 / Git 全局配置）"
             className="relative flex items-center gap-1 px-2.5 py-1 rounded border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] hover:border-[#cbd5e1] text-[11px] font-medium text-[#334155] cursor-pointer transition-colors"
           >
             <Settings className="w-3.5 h-3.5 text-[#475569]" />
@@ -2956,6 +2957,14 @@ export function App() {
             </button>
           </nav>
 
+          {activeRepo && (
+            <div key={activeRepo.path} className="flex items-center gap-1 shrink-0">
+              <AITool kind="plan" label="AI 操作" repoPath={activeRepo.path}
+                disabled={remoteBusy !== null} onExecuted={() => refreshRepo(activeRepo.path)} />
+              <AITool kind="report" label="工作报告" repoPath={activeRepo.path}
+                input={() => ({author: effectiveAuthor.email || effectiveAuthor.name})} />
+            </div>
+          )}
           {/* Executed Git Command Echo (right of Merge Conflict Resolver) */}
           <div className="relative min-w-0 flex-1 flex items-center">
             {latestCmd ? (

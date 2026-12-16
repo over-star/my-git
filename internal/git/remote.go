@@ -650,61 +650,130 @@ func inferRepoNameFromURL(u string) string {
 	return "repo"
 }
 
-// GetConflictFile reads a conflicted file and parses <<< === >>> (and optional ||||||| base) conflict blocks.
-func GetConflictFile(ctx context.Context, loc RepoLocation, relPath string) (ConflictFileContent, error) {
-	res := ConflictFileContent{Path: relPath, Blocks: []ConflictBlock{}}
-	rawBytes, _, err := readRepoFileBytes(ctx, loc, relPath, 2*1024*1024)
-	if err != nil {
-		return res, err
-	}
-	checkLen := len(rawBytes)
+func isBinaryBytes(raw []byte) bool {
+	checkLen := len(raw)
 	if checkLen > 8192 {
 		checkLen = 8192
 	}
-	if bytes.IndexByte(rawBytes[:checkLen], 0) >= 0 {
+	return bytes.IndexByte(raw[:checkLen], 0) >= 0
+}
+
+func readGitIndexStage(ctx context.Context, loc RepoLocation, stage int, slashPath string) (content string, ok bool, isBinary bool) {
+	spec := fmt.Sprintf(":%d:%s", stage, slashPath)
+	stdout, _, err := RunGit(ctx, loc, "show", spec)
+	if err != nil {
+		return "", false, false
+	}
+	raw := []byte(stdout)
+	if len(raw) > 2*1024*1024 {
+		return "", false, false
+	}
+	if isBinaryBytes(raw) {
+		return "", true, true
+	}
+	return strings.ReplaceAll(stdout, "\r\n", "\n"), true, false
+}
+
+func isMarkerLine(line, marker string, allowLabel bool) (string, bool) {
+	if !strings.HasPrefix(line, marker) {
+		return "", false
+	}
+	ch := marker[0]
+	i := len(marker)
+	for i < len(line) && line[i] == ch {
+		i++
+	}
+	rest := line[i:]
+	if rest == "" {
+		return "", true
+	}
+	if allowLabel && rest[0] == ' ' {
+		return strings.TrimSpace(rest), true
+	}
+	return "", false
+}
+
+// GetConflictFile reads a conflicted file, fetches its 3-way Git index stages (:1: base, :2: ours, :3: theirs),
+// and parses <<< === >>> (and optional ||||||| base) conflict blocks.
+func GetConflictFile(ctx context.Context, loc RepoLocation, relPath string) (ConflictFileContent, error) {
+	res := ConflictFileContent{Path: relPath, Blocks: []ConflictBlock{}}
+	slashPath := filepath.ToSlash(relPath)
+
+	rawBytes, _, readErr := readRepoFileBytes(ctx, loc, relPath, 2*1024*1024)
+	if readErr == nil {
+		if isBinaryBytes(rawBytes) {
+			res.IsBinary = true
+			return res, nil
+		}
+		res.UseCRLF = bytes.Contains(rawBytes, []byte("\r\n"))
+		res.RawContent = strings.ReplaceAll(string(rawBytes), "\r\n", "\n")
+	}
+
+	// Fetch 3-way stages from Git index (:1: = common ancestor/base, :2: = ours/HEAD, :3: = theirs/incoming).
+	if base, ok, bin := readGitIndexStage(ctx, loc, 1, slashPath); bin {
 		res.IsBinary = true
 		return res, nil
+	} else if ok {
+		res.BaseContent = base
+		res.HasBase = true
 	}
-	text := strings.ReplaceAll(string(rawBytes), "\r\n", "\n")
-	res.RawContent = text
+	if ours, ok, bin := readGitIndexStage(ctx, loc, 2, slashPath); bin {
+		res.IsBinary = true
+		return res, nil
+	} else if ok {
+		res.OursContent = ours
+		res.HasOurs = true
+	}
+	if theirs, ok, bin := readGitIndexStage(ctx, loc, 3, slashPath); bin {
+		res.IsBinary = true
+		return res, nil
+	} else if ok {
+		res.TheirsContent = theirs
+		res.HasTheirs = true
+	}
 
-	lines := strings.Split(text, "\n")
-	state := 0 // 0=normal, 1=ours, 2=theirs, 3=base (diff3)
-	var cur ConflictBlock
-	blockIdx := 0
+	if readErr != nil && !res.HasBase && !res.HasOurs && !res.HasTheirs {
+		return res, readErr
+	}
 
-	for i, line := range lines {
-		switch {
-		case strings.HasPrefix(line, "<<<<<<<"):
-			state = 1
-			cur = ConflictBlock{
-				Index:       blockIdx,
-				StartLine:   i + 1,
-				OursLabel:   strings.TrimSpace(strings.TrimPrefix(line, "<<<<<<<")),
-				OursLines:   []string{},
-				BaseLines:   []string{},
-				TheirsLines: []string{},
+	if res.RawContent != "" {
+		lines := strings.Split(res.RawContent, "\n")
+		state := 0 // 0=normal, 1=ours, 2=theirs, 3=base (diff3)
+		var cur ConflictBlock
+		blockIdx := 0
+
+		for i, line := range lines {
+			if label, ok := isMarkerLine(line, "<<<<<<<", true); state == 0 && ok {
+				state = 1
+				cur = ConflictBlock{
+					Index:       blockIdx,
+					StartLine:   i + 1,
+					OursLabel:   label,
+					OursLines:   []string{},
+					BaseLines:   []string{},
+					TheirsLines: []string{},
+				}
+			} else if label, ok := isMarkerLine(line, "|||||||", true); state == 1 && ok {
+				state = 3
+				cur.BaseLabel = label
+			} else if _, ok := isMarkerLine(line, "=======", false); (state == 1 || state == 3) && ok {
+				state = 2
+			} else if label, ok := isMarkerLine(line, ">>>>>>>", true); state == 2 && ok {
+				cur.EndLine = i + 1
+				cur.TheirsLabel = label
+				res.Blocks = append(res.Blocks, cur)
+				blockIdx++
+				state = 0
+			} else if state == 1 {
+				cur.OursLines = append(cur.OursLines, line)
+			} else if state == 3 {
+				cur.BaseLines = append(cur.BaseLines, line)
+			} else if state == 2 {
+				cur.TheirsLines = append(cur.TheirsLines, line)
 			}
-		case state == 1 && strings.HasPrefix(line, "|||||||"):
-			state = 3
-			cur.BaseLabel = strings.TrimSpace(strings.TrimPrefix(line, "|||||||"))
-		case (state == 1 || state == 3) && strings.HasPrefix(line, "======="):
-			state = 2
-		case state == 2 && strings.HasPrefix(line, ">>>>>>>"):
-			cur.EndLine = i + 1
-			cur.TheirsLabel = strings.TrimSpace(strings.TrimPrefix(line, ">>>>>>>"))
-			res.Blocks = append(res.Blocks, cur)
-			blockIdx++
-			state = 0
-		case state == 1:
-			cur.OursLines = append(cur.OursLines, line)
-		case state == 3:
-			cur.BaseLines = append(cur.BaseLines, line)
-		case state == 2:
-			cur.TheirsLines = append(cur.TheirsLines, line)
 		}
+		res.HasConflicts = len(res.Blocks) > 0
 	}
-	res.HasConflicts = len(res.Blocks) > 0
 	return res, nil
 }
 

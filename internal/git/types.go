@@ -235,13 +235,20 @@ type ConflictBlock struct {
 	TheirsLines []string `json:"theirsLines"`
 }
 
-// ConflictFileContent holds raw text and parsed conflict blocks for a conflicted file.
+// ConflictFileContent holds raw text, 3-way index stage versions, and parsed conflict blocks for a conflicted file.
 type ConflictFileContent struct {
-	Path         string          `json:"path"`
-	RawContent   string          `json:"rawContent"`
-	Blocks       []ConflictBlock `json:"blocks"`
-	HasConflicts bool            `json:"hasConflicts"`
-	IsBinary     bool            `json:"isBinary"`
+	Path          string          `json:"path"`
+	RawContent    string          `json:"rawContent"`
+	BaseContent   string          `json:"baseContent"`
+	OursContent   string          `json:"oursContent"`
+	TheirsContent string          `json:"theirsContent"`
+	HasBase       bool            `json:"hasBase"`
+	HasOurs       bool            `json:"hasOurs"`
+	HasTheirs     bool            `json:"hasTheirs"`
+	UseCRLF       bool            `json:"useCRLF"`
+	Blocks        []ConflictBlock `json:"blocks"`
+	HasConflicts  bool            `json:"hasConflicts"`
+	IsBinary      bool            `json:"isBinary"`
 }
 
 // CloneProgressEvent streams clone progress to the frontend.

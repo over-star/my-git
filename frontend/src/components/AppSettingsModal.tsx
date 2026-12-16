@@ -16,6 +16,7 @@ import {
 import type { UpdateStatus } from "../../bindings/gitpulse";
 import type { AppSettings } from "../../bindings/gitpulse/internal/store/models";
 import { formatBytes } from "./StatusBadge";
+import { AISettings } from "./ai/AISettings";
 import {
   UI_FONT_PRESETS,
   getUiFontLabel,
@@ -75,6 +76,10 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   const currentFontFamily = (settings.fontFamily || "default").trim() || "default";
   const isPreset = isPresetUiFont(currentFontFamily);
   const [showCustomFont, setShowCustomFont] = useState(!isPreset);
+  const [page, setPage] = useState<"general" | "ai">("general");
+  useEffect(() => {
+    if (!open) setPage("general");
+  }, [open]);
   const [customFontInput, setCustomFontInput] = useState(
     isPreset ? "" : currentFontFamily
   );
@@ -114,8 +119,9 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[88vh] rounded-xl bg-white border border-[#cbd5e1] shadow-2xl overflow-hidden flex flex-col"
+        className="w-full max-w-[920px] max-h-[90vh] rounded-xl bg-white border border-[#cbd5e1] shadow-2xl overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="px-4 py-3 bg-[#f8fafc] border-b border-[#e2e8f0] flex items-center justify-between shrink-0">
@@ -133,8 +139,19 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
           </button>
         </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-4 text-[12px] text-[#334155]">
+        <nav className="flex items-center border-b border-slate-200 px-4 gap-6 text-[12px] font-medium shrink-0">
+          {(["general", "ai"] as const).map((key) => (
+            <button key={key} type="button" aria-pressed={page === key} onClick={() => setPage(key)}
+              className={`flex items-center gap-1.5 px-1 py-2.5 border-b-2 cursor-pointer ${page === key ? "text-sky-700 border-sky-600" : "text-slate-500 border-transparent hover:text-slate-800"}`}>
+              {key === "ai" && <Sparkles className="size-3.5" />}
+              {key === "ai" ? "AI 配置" : "常规设置"}
+            </button>
+          ))}
+        </nav>
+        <div className={page === "ai" ? "min-h-0 overflow-y-auto" : "hidden"}>
+          <AISettings />
+        </div>
+        <div className={page === "general" ? "flex-1 overflow-y-auto p-4 flex flex-col gap-4 text-[12px] text-[#334155]" : "hidden"}>
           {/* Section 1: 外观与字体 */}
           <section className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc]/70 p-3.5 flex flex-col gap-3">
             <div className="flex items-center gap-1.5 font-semibold text-[#0b1c30] text-[13px]">
@@ -628,7 +645,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 bg-[#f8fafc] border-t border-[#e2e8f0] flex justify-end shrink-0">
+        <div className={page === "ai" ? "hidden" : "px-4 py-2.5 bg-[#f8fafc] border-t border-[#e2e8f0] flex justify-end shrink-0"}>
           <button
             type="button"
             onClick={onClose}

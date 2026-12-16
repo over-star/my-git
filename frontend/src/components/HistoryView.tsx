@@ -36,6 +36,7 @@ import type {
 import { GitService } from "../../bindings/gitpulse";
 import { computeCommitGraph, groupCommitRefs } from "../utils/dag";
 import { DiffViewer } from "./DiffViewer";
+import { AITool } from "./ai/AITool";
 import { StatusBadge, formatBytes } from "./StatusBadge";
 import { SplitHandle } from "./SplitHandle";
 import { DEFAULT_LAYOUT, clamp } from "../utils/layout";
@@ -1815,6 +1816,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               )}
               {fileScope === "changed" ? (
                 <>
+                  <AITool kind="explain" label="解释变更" repoPath={repo.path}
+                    disabled={diffLoading || !fileDiff?.hunks?.length}
+                    input={() => ({diff:fileDiff})} />
                   <label className="flex items-center gap-1 text-[11px] text-[#475569] cursor-pointer">
                     <input
                       type="checkbox"

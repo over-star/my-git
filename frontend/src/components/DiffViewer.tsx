@@ -11,6 +11,7 @@ import { computeIntraLineDiff, type IntraLineSegment } from "../utils/intraLineD
 
 interface DiffViewerProps {
   diff: FileDiff | null;
+  reviewFocus?: {path: string; line: number};
   loading?: boolean;
   mode: "unified" | "split";
   emptyMessage?: string;
@@ -150,6 +151,7 @@ function renderLineContent(
 
 export const DiffViewer: React.FC<DiffViewerProps> = ({
   diff,
+  reviewFocus,
   loading,
   mode,
   emptyMessage = "Select a file to inspect its diff",
@@ -166,6 +168,13 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   onApplyHunkAction,
 }) => {
   const hunks = diff?.hunks ?? [];
+  const reviewLine = reviewFocus?.path === diff?.path ? reviewFocus?.line : undefined;
+  const reviewRow = useRef<HTMLDivElement | HTMLTableRowElement | null>(null);
+  useEffect(() => {
+    if (!loading && reviewLine) {
+      reviewRow.current?.scrollIntoView({block:"center"});
+    }
+  }, [reviewFocus, reviewLine, diff, mode, loading]);
   const [imageDiff, setImageDiff] = useState<ImageDiffData | null>(null);
   const [imageLoading, setImageLoading] = useState(false);
   const [selectedByHunk, setSelectedByHunk] = useState<Record<number, number[]>>({});
@@ -592,8 +601,11 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                   return (
                     <div
                       key={ri}
+                      ref={reviewLine && row.right?.newLine === reviewLine ? el => {reviewRow.current=el;} : undefined}
                       style={{
                         minHeight: "calc(var(--diff-font-size, 12px) + 8px)",
+                        outline: reviewLine && row.right?.newLine === reviewLine ? "2px solid #0284c7" : undefined,
+                        outlineOffset: "-2px",
                       }}
                       className="grid grid-cols-2 divide-x divide-[#cbd5e1]"
                     >
@@ -732,6 +744,8 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                   return (
                     <tr
                       key={li}
+                      ref={reviewLine && line.newLine === reviewLine ? el => {reviewRow.current=el;} : undefined}
+                      style={reviewLine && line.newLine === reviewLine ? {outline:"2px solid #0284c7", outlineOffset:"-2px"} : undefined}
                       className={
                         isSelected
                           ? isAdd

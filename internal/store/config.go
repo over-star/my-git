@@ -101,6 +101,7 @@ func normalizeAppSettings(in AppSettings) AppSettings {
 }
 
 type AppState struct {
+	AI             AIConfig            `json:"ai"`
 	RecentRepos    []git.RecentRepo    `json:"recentRepos"`
 	OpenTabs       []string            `json:"openTabs"`
 	ActiveTab      string              `json:"activeTab"`
@@ -108,6 +109,42 @@ type AppState struct {
 	Layout         LayoutState         `json:"layout,omitempty"`
 	Window         WindowState         `json:"window,omitempty"`
 	Settings       *AppSettings        `json:"settings,omitempty"`
+}
+
+// AIConfig is backend-only. Never include the protected key in AppSettings,
+// which is mirrored into the webview's local storage.
+type AIConfig struct {
+	Enabled  bool        `json:"enabled"`
+	ActiveID string      `json:"activeId"`
+	Language string      `json:"language"`
+	Channels []AIChannel `json:"channels"`
+}
+
+type AIChannel struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	BaseURL      string   `json:"baseUrl"`
+	Model        string   `json:"model"`
+	Models       []string `json:"models"`
+	ProtectedKey []byte   `json:"protectedKey,omitempty"`
+}
+
+func (s *Store) AIConfig() AIConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.AI
+}
+
+func (s *Store) SaveAIConfig(config AIConfig) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.state.AI
+	s.state.AI = config
+	if err := s.saveLocked(); err != nil {
+		s.state.AI = old
+		return err
+	}
+	return nil
 }
 
 type Store struct {

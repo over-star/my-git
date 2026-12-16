@@ -143,11 +143,18 @@ export interface ConflictBlock {
 }
 
 /**
- * ConflictFileContent holds raw text and parsed conflict blocks for a conflicted file.
+ * ConflictFileContent holds raw text, 3-way index stage versions, and parsed conflict blocks for a conflicted file.
  */
 export interface ConflictFileContent {
     "path": string;
     "rawContent": string;
+    "baseContent": string;
+    "oursContent": string;
+    "theirsContent": string;
+    "hasBase": boolean;
+    "hasOurs": boolean;
+    "hasTheirs": boolean;
+    "useCRLF": boolean;
     "blocks": ConflictBlock[] | null;
     "hasConflicts": boolean;
     "isBinary": boolean;
