@@ -80,7 +80,7 @@ func GetRecentCommitMessages(ctx context.Context, loc RepoLocation, limit int) (
 	format := "%x1e%H%x1f%an%x1f%ct%x1f%s%x1f%b"
 	stdout, stderr, err := RunGit(ctx, loc, "log", fmt.Sprintf("-n%d", fetchCount), "--format="+format, "HEAD", "--")
 	if err != nil && isMissingRevisionErr(stderr) {
-		stdout, stderr, err = RunGit(ctx, loc, "log", fmt.Sprintf("-n%d", fetchCount), "--exclude=refs/stash", "--all", "--format="+format, "--")
+		stdout, stderr, err = RunGit(ctx, loc, "log", fmt.Sprintf("-n%d", fetchCount), "--branches", "--remotes", "--tags", "--format="+format, "--")
 	}
 	if err != nil {
 		msg := strings.TrimSpace(stderr)
@@ -208,6 +208,10 @@ type CommitHistoryOptions struct {
 }
 
 func buildCommitLogArgs(format, ref, search string, skip, limit int, opts CommitHistoryOptions) []string {
+	return buildCommitLogArgsWithOptions(format, ref, search, skip, limit, opts, true)
+}
+
+func buildCommitLogArgsWithOptions(format, ref, search string, skip, limit int, opts CommitHistoryOptions, includeHead bool) []string {
 	orderFlag := "--date-order"
 	if opts.TopoOrder {
 		orderFlag = "--topo-order"
@@ -216,6 +220,10 @@ func buildCommitLogArgs(format, ref, search string, skip, limit int, opts Commit
 		"log",
 		orderFlag,
 		"--decorate=full",
+		"--decorate-refs=HEAD",
+		"--decorate-refs=refs/heads/*",
+		"--decorate-refs=refs/remotes/*",
+		"--decorate-refs=refs/tags/*",
 		fmt.Sprintf("--format=%s", format),
 	}
 	if opts.FirstParent && ref != "" && ref != "__ALL__" {
@@ -237,7 +245,11 @@ func buildCommitLogArgs(format, ref, search string, skip, limit int, opts Commit
 		args = append(args, fmt.Sprintf("-n%d", maxScan))
 	}
 	if ref == "" || ref == "__ALL__" {
-		args = append(args, "--exclude=refs/stash", "--all", "--")
+		args = append(args, "--branches", "--remotes", "--tags")
+		if includeHead {
+			args = append(args, "HEAD")
+		}
+		args = append(args, "--")
 	} else {
 		args = append(args, ref, "--")
 	}
@@ -265,11 +277,17 @@ func GetCommitHistoryWithOptions(ctx context.Context, loc RepoLocation, branch s
 
 	stdout, stderr, err := RunGit(ctx, loc, args...)
 	if err != nil && b != "" && b != "__ALL__" && isMissingRevisionErr(stderr) {
-		// Stale or deleted branch/tag ref (e.g. deleted externally or during tab switch); fall back to --all.
+		// Stale or deleted branch/tag ref (e.g. deleted externally or during tab switch); fall back to all standard refs.
 		if _, _, rerr := RunGit(ctx, loc, "rev-parse", "--verify", "--quiet", b+"^{commit}"); rerr != nil {
-			args = buildCommitLogArgs(format, "__ALL__", q, skip, limit, CommitHistoryOptions{TopoOrder: opts.TopoOrder})
+			b = "__ALL__"
+			args = buildCommitLogArgs(format, b, q, skip, limit, CommitHistoryOptions{TopoOrder: opts.TopoOrder})
 			stdout, stderr, err = RunGit(ctx, loc, args...)
 		}
+	}
+	if err != nil && (b == "" || b == "__ALL__") && isMissingRevisionErr(stderr) {
+		// Unborn HEAD (empty repo or orphan branch with no commits yet): retry without HEAD.
+		args = buildCommitLogArgsWithOptions(format, "__ALL__", q, skip, limit, CommitHistoryOptions{TopoOrder: opts.TopoOrder}, false)
+		stdout, stderr, err = RunGit(ctx, loc, args...)
 	}
 	if err != nil {
 		msg := strings.TrimSpace(stderr)
@@ -421,7 +439,12 @@ func parseDecorateRefs(raw string) []RefBadge {
 			}
 			continue
 		}
-		if strings.HasPrefix(p, "refs/stash") {
+		if strings.HasPrefix(p, "refs/tags/") {
+			badges = append(badges, RefBadge{Name: strings.TrimPrefix(p, "refs/tags/"), Type: "tag"})
+			continue
+		}
+		if strings.HasPrefix(p, "refs/") {
+			// Skip internal/custom ref namespaces (e.g. refs/stash, refs/t3/*, refs/notes/*, refs/original/*).
 			continue
 		}
 		if strings.Contains(p, "/") {

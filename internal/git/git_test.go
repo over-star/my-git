@@ -1533,4 +1533,137 @@ func TestSaveAndReadExtendedGitConfigAndRemoveRemote(t *testing.T) {
 	}
 }
 
+func TestParseDecorateRefsIgnoresInternalNamespaces(t *testing.T) {
+	raw := "HEAD -> refs/heads/main, tag: refs/tags/v1.0.0, refs/remotes/origin/main, refs/t3/orchestration-v2/checkpoints/ZmM2YjZi/ordinal/1, refs/notes/commits, refs/original/refs/heads/main, refs/stash"
+	badges := parseDecorateRefs(raw)
+
+	want := []RefBadge{
+		{Name: "HEAD", Type: "head"},
+		{Name: "main", Type: "local"},
+		{Name: "v1.0.0", Type: "tag"},
+		{Name: "origin/main", Type: "remote"},
+	}
+	if len(badges) != len(want) {
+		t.Fatalf("expected %d badges %+v, got %d: %+v", len(want), want, len(badges), badges)
+	}
+	for i := range want {
+		if badges[i] != want[i] {
+			t.Fatalf("badge[%d] = %+v, want %+v", i, badges[i], want[i])
+		}
+	}
+}
+
+func TestGetCommitHistoryExcludesInternalRefsAndIncludesDetachedHead(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	loc := RepoLocation{Path: dir}
+
+	if _, stderr, err := RunGit(ctx, loc, "init", "-b", "main"); err != nil {
+		t.Fatalf("git init failed: %s (%v)", stderr, err)
+	}
+	_, _, _ = RunGit(ctx, loc, "config", "user.name", "Test User")
+	_, _, _ = RunGit(ctx, loc, "config", "user.email", "test@example.com")
+
+	// Empty repo (unborn HEAD) should return empty history cleanly.
+	emptyPage, err := GetCommitHistory(ctx, loc, "__ALL__", "", 0, 20)
+	if err != nil {
+		t.Fatalf("empty repo GetCommitHistory failed: %v", err)
+	}
+	if len(emptyPage.Commits) != 0 {
+		t.Fatalf("expected 0 commits on empty repo, got %d", len(emptyPage.Commits))
+	}
+
+	writeCommit := func(file, content, msg string) string {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s failed: %v", file, err)
+		}
+		if err := StageAll(ctx, loc); err != nil {
+			t.Fatalf("StageAll failed: %v", err)
+		}
+		if res, err := Commit(ctx, loc, msg, "", false); err != nil || !res.Success {
+			t.Fatalf("Commit %q failed: %+v err=%v", msg, res, err)
+		}
+		sha, stderr, err := RunGit(ctx, loc, "rev-parse", "HEAD")
+		if err != nil {
+			t.Fatalf("rev-parse HEAD failed: %s (%v)", stderr, err)
+		}
+		return strings.TrimSpace(sha)
+	}
+
+	mainSHA := writeCommit("a.txt", "1\n", "main commit")
+
+	// Point a custom internal ref directly at main.
+	if _, stderr, err := RunGit(ctx, loc, "update-ref", "refs/t3/orchestration-v2/checkpoints/abc/ordinal/1", mainSHA); err != nil {
+		t.Fatalf("update-ref on main failed: %s (%v)", stderr, err)
+	}
+
+	// Create a commit reachable ONLY from a custom internal ref (like a t3 checkpoint).
+	if _, stderr, err := RunGit(ctx, loc, "checkout", "--detach", mainSHA); err != nil {
+		t.Fatalf("detach failed: %s (%v)", stderr, err)
+	}
+	checkpointSHA := writeCommit("cp.txt", "checkpoint\n", "t3 checkpoint commit")
+	if _, stderr, err := RunGit(ctx, loc, "update-ref", "refs/t3/orchestration-v2/checkpoints/abc/ordinal/2", checkpointSHA); err != nil {
+		t.Fatalf("update-ref on checkpoint failed: %s (%v)", stderr, err)
+	}
+
+	// Switch back to main: checkpointSHA is now only reachable via refs/t3/...
+	if _, stderr, err := RunGit(ctx, loc, "checkout", "main"); err != nil {
+		t.Fatalf("checkout main failed: %s (%v)", stderr, err)
+	}
+
+	allHist, err := GetCommitHistory(ctx, loc, "__ALL__", "", 0, 20)
+	if err != nil {
+		t.Fatalf("GetCommitHistory(__ALL__) failed: %v", err)
+	}
+	if len(allHist.Commits) != 1 || allHist.Commits[0].Hash != mainSHA {
+		t.Fatalf("expected only main commit (%s), got %+v", mainSHA, allHist.Commits)
+	}
+	for _, badge := range allHist.Commits[0].Refs {
+		if strings.Contains(badge.Name, "t3") || strings.HasPrefix(badge.Name, "refs/") {
+			t.Fatalf("unexpected internal ref badge on main commit: %+v", allHist.Commits[0].Refs)
+		}
+	}
+
+	// Single-branch history should also never display refs/t3/... badges.
+	branchHist, err := GetCommitHistory(ctx, loc, "refs/heads/main", "", 0, 20)
+	if err != nil {
+		t.Fatalf("GetCommitHistory(main) failed: %v", err)
+	}
+	if len(branchHist.Commits) != 1 {
+		t.Fatalf("expected 1 commit on main, got %d", len(branchHist.Commits))
+	}
+	for _, badge := range branchHist.Commits[0].Refs {
+		if strings.Contains(badge.Name, "t3") || strings.HasPrefix(badge.Name, "refs/") {
+			t.Fatalf("unexpected internal ref badge in branch history: %+v", branchHist.Commits[0].Refs)
+		}
+	}
+
+	// Detached HEAD commit (unreachable from any branch/tag) should still appear in __ALL__.
+	if _, stderr, err := RunGit(ctx, loc, "checkout", "--detach", mainSHA); err != nil {
+		t.Fatalf("detach failed: %s (%v)", stderr, err)
+	}
+	detachedSHA := writeCommit("detached.txt", "detached\n", "detached head commit")
+
+	detachedHist, err := GetCommitHistory(ctx, loc, "__ALL__", "", 0, 20)
+	if err != nil {
+		t.Fatalf("GetCommitHistory(__ALL__) on detached HEAD failed: %v", err)
+	}
+	if len(detachedHist.Commits) != 2 {
+		t.Fatalf("expected 2 commits (detached + main), got %d: %+v", len(detachedHist.Commits), detachedHist.Commits)
+	}
+	foundDetached := false
+	for _, c := range detachedHist.Commits {
+		if c.Hash == checkpointSHA {
+			t.Fatalf("checkpoint commit %s should remain hidden", checkpointSHA)
+		}
+		if c.Hash == detachedSHA {
+			foundDetached = true
+		}
+	}
+	if !foundDetached {
+		t.Fatalf("expected detached HEAD commit %s in __ALL__ history", detachedSHA)
+	}
+}
+
+
 
