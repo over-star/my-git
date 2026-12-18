@@ -180,7 +180,7 @@ func TestPreviewGenerationAndConfirmation(t *testing.T) {
 			reply(w, `{"text":"review","findings":[{"path":"main.txt","line":2,"severity":"low","issue":"issue","suggestion":"fix"}]}`)
 		case strings.Contains(system, "merged"):
 			reply(w, `{"text":"combined","merged":"  foo()\n  bar()"}`)
-		case strings.Contains(system, "Markdown"):
+		case strings.Contains(system, "工作报告"):
 			reply(w, "work report")
 		case strings.Contains(system, "target"):
 			reply(w, `{"action":"createSwitch","target":"feat/example"}`)
@@ -205,8 +205,13 @@ func TestPreviewGenerationAndConfirmation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s preview: %v", r.Kind, err)
 		}
-		if r.Kind == "commit" && (!strings.Contains(p.Text, "staged change") || !strings.Contains(p.Text, "[REDACTED]")) {
-			t.Fatalf("wrong preview %q", p.Text)
+		if r.Kind == "commit" {
+			if !strings.Contains(p.Text, "staged change") || !strings.Contains(p.Text, "[REDACTED]") {
+				t.Fatalf("wrong preview %q", p.Text)
+			}
+			if len(p.Files) != 1 || p.Files[0].Path != "main.txt" || !strings.Contains(p.Files[0].Content, "staged change") || !strings.Contains(p.Files[0].Content, "[REDACTED]") || strings.Contains(p.Files[0].Content, "mustNotLeave") {
+				t.Fatalf("wrong preview files %+v", p.Files)
+			}
 		}
 		if r.Kind == "report" && !strings.Contains(p.Text, "initial sample") {
 			t.Fatal("missing report commit")
@@ -302,6 +307,24 @@ func TestInvalidResponsesAndEndpoints(t *testing.T) {
 			t.Errorf("accepted %s", url)
 		}
 	}
+	for _, url := range []string{
+		"http://localhost:11434/v1",
+		"http://127.0.0.1:11434/v1",
+		"http://192.168.1.50:11434/v1",
+		"http://10.0.0.8:11434/v1",
+		"http://172.16.10.2:11434/v1",
+		"http://100.64.1.2:11434/v1",
+		"http://ollama:11434/v1",
+		"http://ollama.local:11434/v1",
+		"http://ollama.corp:11434/v1",
+	} {
+		if _, err := normalize(Channel{BaseURL: url}); err != nil {
+			t.Errorf("rejected local/private %s: %v", url, err)
+		}
+	}
+	if _, err := normalize(Channel{BaseURL: "http://ollama.company.com:11434/v1", AllowHTTP: true}); err != nil {
+		t.Errorf("rejected explicit allowHttp endpoint: %v", err)
+	}
 	for _, item := range [][2]string{
 		{"commit", `{"summary":"bad\nsecond"}`}, {"review", "{}"}, {"conflict", `{"text":"bad","merged":"<<<<<<< ours"}`},
 		{"plan", `{"action":"status","command":"arbitrary"}`}, {"plan", `{"action":"status"} garbage`},
@@ -313,5 +336,12 @@ func TestInvalidResponsesAndEndpoints(t *testing.T) {
 	req := Request{RepoPath: ".", Kind: "conflict", Conflict: &Conflict{Path: ".env"}}
 	if _, err := collect(context.Background(), req); err == nil {
 		t.Fatal("allowed secret file")
+	}
+	reportRes, err := parseResult("report", "### 2026-12-18 日报\n1. **优化** `AITool.tsx` 预览 (abc1234)\n---\n2. 修复问题 #123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(reportRes.Text, "###") || strings.Contains(reportRes.Text, "**") || strings.Contains(reportRes.Text, "`") || !strings.Contains(reportRes.Text, "1. 优化 AITool.tsx 预览 (abc1234)") || !strings.Contains(reportRes.Text, "2. 修复问题 #123") {
+		t.Fatalf("unexpected cleaned report: %q", reportRes.Text)
 	}
 }

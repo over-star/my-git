@@ -126,6 +126,7 @@ type AIChannel struct {
 	BaseURL      string   `json:"baseUrl"`
 	Model        string   `json:"model"`
 	Models       []string `json:"models"`
+	AllowHTTP    bool     `json:"allowHttp,omitempty"`
 	ProtectedKey []byte   `json:"protectedKey,omitempty"`
 }
 

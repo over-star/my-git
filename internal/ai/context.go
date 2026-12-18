@@ -54,6 +54,14 @@ func limited(text string, n int) string {
 	return text[:n]
 }
 
+func redactSecrets(text string) (string, bool) {
+	out := text
+	for _, re := range secretPatterns {
+		out = re.ReplaceAllString(out, "[REDACTED]")
+	}
+	return out, out != text
+}
+
 func collect(ctx context.Context, r Request) (Preview, error) {
 	if strings.TrimSpace(r.RepoPath) == "" {
 		return Preview{}, errors.New("请先打开仓库")
@@ -102,15 +110,15 @@ func collect(ctx context.Context, r Request) (Preview, error) {
 		p.Text = limited(p.Text, maxInput)
 		p.Note += " 已截断超出长度的内容。"
 	}
-	original := p.Text
-	for _, re := range secretPatterns {
-		p.Text = re.ReplaceAllString(p.Text, "[REDACTED]")
-	}
-	if p.Text != original {
+	redactedText, changed := redactSecrets(p.Text)
+	p.Text = redactedText
+	if changed {
 		if r.Kind == "conflict" || r.Kind == "plan" {
 			return Preview{}, errors.New("可能包含密钥或凭据，请检查后手动处理")
 		}
-		p.Note += " 已隐藏疑似凭据，请复核发送内容。"
+		if !strings.Contains(p.Note, "已隐藏疑似凭据") {
+			p.Note += " 已隐藏疑似凭据，请复核发送内容。"
+		}
 	}
 	return p, ctx.Err()
 }
@@ -146,7 +154,9 @@ func staged(ctx context.Context, loc git.RepoLocation) (Preview, error) {
 		return Preview{}, errors.New("请先暂存需要分析的文件")
 	}
 	var b strings.Builder
+	var files []PreviewFile
 	var skipped, truncated, included int
+	var redacted bool
 	for i, f := range st.Staged {
 		if b.Len() >= maxInput || included >= 40 {
 			skipped += len(st.Staged) - i
@@ -158,7 +168,20 @@ func staged(ctx context.Context, loc git.RepoLocation) (Preview, error) {
 		}
 		name := path.Base(f.Path)
 		if name == "package-lock.json" || name == "yarn.lock" || name == "pnpm-lock.yaml" || name == "go.sum" || strings.HasSuffix(name, ".min.js") {
-			fmt.Fprintf(&b, "\n%s %s (metadata only, +%d -%d)\n", f.Status, f.Path, f.Additions, f.Deletions)
+			chunk := fmt.Sprintf("\n%s %s (metadata only, +%d -%d)\n", f.Status, f.Path, f.Additions, f.Deletions)
+			if b.Len()+len(chunk) > maxInput {
+				skipped += len(st.Staged) - i
+				break
+			}
+			b.WriteString(chunk)
+			files = append(files, PreviewFile{
+				Path:         f.Path,
+				OrigPath:     f.OrigPath,
+				Status:       f.Status,
+				Additions:    f.Additions,
+				Deletions:    f.Deletions,
+				MetadataOnly: true,
+			})
 			truncated++
 			included++
 			continue
@@ -176,28 +199,66 @@ func staged(ctx context.Context, loc git.RepoLocation) (Preview, error) {
 			skipped++
 			continue
 		}
-		fmt.Fprintf(&b, "\n%s %s", f.Status, f.Path)
+		var header strings.Builder
+		fmt.Fprintf(&header, "\n%s %s", f.Status, f.Path)
 		if f.OrigPath != "" {
-			fmt.Fprintf(&b, " (from %s)", f.OrigPath)
+			fmt.Fprintf(&header, " (from %s)", f.OrigPath)
 		}
 		if d.ModeChange != "" {
-			fmt.Fprintf(&b, " mode %s", d.ModeChange)
+			fmt.Fprintf(&header, " mode %s", d.ModeChange)
 		}
-		b.WriteByte('\n')
+		header.WriteByte('\n')
 		const perFile = 16000
 		content := formatDiff(d, perFile)
-		b.WriteString(limited(content, perFile))
-		if len(content) > perFile || len(raw) > 128*1024 {
-			truncated++
-			b.WriteString("\n[truncated]\n")
+		fileTruncated := len(content) > perFile || len(raw) > 128*1024
+		body := limited(content, perFile)
+		if fileTruncated {
+			body += "\n[truncated]\n"
 		}
+		var changed bool
+		body, changed = redactSecrets(body)
+		if changed {
+			redacted = true
+		}
+		rem := maxInput - b.Len()
+		if rem <= header.Len() {
+			skipped += len(st.Staged) - i
+			break
+		}
+		allowedBody := rem - header.Len()
+		if len(body) > allowedBody {
+			const marker = "\n[truncated]\n"
+			if allowedBody > len(marker) {
+				body = limited(body, allowedBody-len(marker)) + marker
+			} else {
+				body = limited(body, allowedBody)
+			}
+			fileTruncated = true
+		}
+		b.WriteString(header.String())
+		b.WriteString(body)
+		if fileTruncated {
+			truncated++
+		}
+		files = append(files, PreviewFile{
+			Path:      f.Path,
+			OrigPath:  f.OrigPath,
+			Status:    f.Status,
+			Additions: f.Additions,
+			Deletions: f.Deletions,
+			Truncated: fileTruncated,
+			Content:   body,
+		})
 		included++
 	}
 	if included == 0 {
 		return Preview{}, errors.New("没有可发送的暂存内容，已跳过敏感文件、二进制和纯行尾差异")
 	}
 	note := fmt.Sprintf("已暂存 %d 个文件，跳过 %d 个，%d 个仅含部分内容或统计。", len(st.Staged), skipped, truncated)
-	return Preview{Text: b.String(), Note: note}, nil
+	if redacted {
+		note += " 已隐藏疑似凭据，请复核发送内容。"
+	}
+	return Preview{Text: b.String(), Note: note, Files: files}, nil
 }
 
 func report(ctx context.Context, loc git.RepoLocation, r Request) (Preview, error) {

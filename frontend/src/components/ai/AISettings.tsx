@@ -30,7 +30,35 @@ export const primary =
 
 type ChannelList = Settings & { channels: Channel[] };
 type Status = { ok: boolean; text: string };
-const isLocal = (url: string) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(url);
+const isLocal = (rawUrl: string): boolean => {
+  try {
+    const u = new URL(rawUrl.trim());
+    const h = u.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+    if (!h) return false;
+    if (h === "localhost" || h.endsWith(".localhost") || h === "::1") return true;
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+    if (ipv4) {
+      const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+      return (
+        a === 127 ||
+        a === 10 ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168) ||
+        (a === 100 && b >= 64 && b <= 127) ||
+        (a === 169 && b === 254)
+      );
+    }
+    if (h.includes(":")) {
+      return h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80");
+    }
+    if (!h.includes(".")) return true;
+    return [".local", ".internal", ".lan", ".home", ".corp", ".intranet", ".arpa"].some((s) =>
+      h.endsWith(s),
+    );
+  } catch {
+    return false;
+  }
+};
 
 function newChannel(number: number): Channel {
   return {
@@ -290,11 +318,14 @@ function ChannelEditor({ ch, active, edit, remove }: EditorProps) {
     },
     [],
   );
+  const isHttpRemote = /^http:\/\//i.test(ch.baseUrl.trim()) && !isLocal(ch.baseUrl);
   function setURL(url: string) {
     cancel();
     setQuery("");
     auto.current = true;
-    edit({ baseUrl: url, key: "", forget: ch.hasKey, models: [], model: "" });
+    const patch: Partial<Channel> = { baseUrl: url, key: "", forget: ch.hasKey, models: [], model: "" };
+    if (/^https:\/\//i.test(url.trim())) patch.allowHttp = false;
+    edit(patch);
   }
 
   async function fetchModels(channel: Channel = ch) {
@@ -348,7 +379,7 @@ function ChannelEditor({ ch, active, edit, remove }: EditorProps) {
   }
   function autoFetch(e: React.FocusEvent<HTMLInputElement>) {
     if (!auto.current || !ch.baseUrl.trim() || (e.relatedTarget as HTMLElement)?.closest("[data-model-request]")) return;
-    if (ch.key?.trim() || isLocal(ch.baseUrl)) void fetchModels();
+    if (ch.key?.trim() || isLocal(ch.baseUrl) || ch.allowHttp) void fetchModels();
   }
 
   return (
@@ -422,13 +453,26 @@ function ChannelEditor({ ch, active, edit, remove }: EditorProps) {
                 return;
               }
               setURL(baseUrl);
-              void fetchModels({ ...ch, baseUrl, key: "", forget: true, models: [] });
+              void fetchModels({ ...ch, baseUrl, key: "", forget: true, allowHttp: false, models: [] });
             }}
             className="absolute inset-y-0 right-3 text-[11px] text-sky-700 hover:underline cursor-pointer"
           >
             本机地址
           </button>
         </div>
+        {(isHttpRemote || ch.allowHttp) && (
+          <label className="col-start-2 flex items-center gap-2 text-[11px] text-amber-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={!!ch.allowHttp}
+              onChange={(e) => {
+                cancel();
+                edit({ allowHttp: e.target.checked });
+              }}
+            />
+            允许使用不加密的 HTTP 连接（仅限内网或可信环境）
+          </label>
+        )}
         <label htmlFor="channel-key" className="font-medium">
           API Key
         </label>

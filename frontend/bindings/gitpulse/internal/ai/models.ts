@@ -11,6 +11,7 @@ export interface Channel {
     "baseUrl": string;
     "models": string[] | null;
     "model": string;
+    "allowHttp"?: boolean;
     "hasKey": boolean;
 
     /**
@@ -50,6 +51,18 @@ export interface Preview {
     "stamp": string;
     "endpoint": string;
     "model": string;
+    "files"?: PreviewFile[] | null;
+}
+
+export interface PreviewFile {
+    "path": string;
+    "origPath"?: string;
+    "status": string;
+    "additions": number;
+    "deletions": number;
+    "metadataOnly"?: boolean;
+    "truncated"?: boolean;
+    "content"?: string;
 }
 
 export interface Request {

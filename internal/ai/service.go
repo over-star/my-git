@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -27,12 +27,13 @@ func NewService(st *store.Store, withEcho func(context.Context) context.Context)
 }
 
 type Channel struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	BaseURL string   `json:"baseUrl"`
-	Models  []string `json:"models"`
-	Model   string   `json:"model"`
-	HasKey  bool     `json:"hasKey"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	BaseURL   string   `json:"baseUrl"`
+	Models    []string `json:"models"`
+	Model     string   `json:"model"`
+	AllowHTTP bool     `json:"allowHttp,omitempty"`
+	HasKey    bool     `json:"hasKey"`
 	// Write-only values. Never returned by GetSettings or SaveSettings.
 	Key    string `json:"key,omitempty"`
 	Forget bool   `json:"forget,omitempty"`
@@ -59,7 +60,8 @@ func (s *Service) settings() Settings {
 	for _, ch := range c.Channels {
 		result.Channels = append(result.Channels, Channel{
 			ID: ch.ID, Name: ch.Name, BaseURL: ch.BaseURL, Model: ch.Model, Models: append([]string{}, ch.Models...),
-			HasKey: len(ch.ProtectedKey) > 0 || s.sessionKeys[ch.ID] != "",
+			AllowHTTP: ch.AllowHTTP,
+			HasKey:    len(ch.ProtectedKey) > 0 || s.sessionKeys[ch.ID] != "",
 		})
 	}
 	return result
@@ -71,6 +73,42 @@ func (s *Service) GetSettings() Settings {
 	return s.settings()
 }
 
+func isLocalOrPrivateHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" {
+		return false
+	}
+	if i := strings.IndexByte(h, '%'); i >= 0 {
+		if addr, err := netip.ParseAddr(h[:i]); err == nil {
+			return isPrivateAddr(addr)
+		}
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return isPrivateAddr(addr)
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") || !strings.Contains(h, ".") {
+		return true
+	}
+	for _, suffix := range []string{".local", ".internal", ".lan", ".home", ".corp", ".intranet", ".arpa"} {
+		if strings.HasSuffix(h, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPrivateAddr(addr netip.Addr) bool {
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() {
+		return true
+	}
+	// Include CGNAT (100.64.0.0/10) commonly used by Tailscale and corporate VPNs.
+	if addr.Is4() {
+		b := addr.As4()
+		return b[0] == 100 && b[1] >= 64 && b[1] <= 127
+	}
+	return false
+}
+
 func normalize(ch Channel) (Channel, error) {
 	ch.BaseURL = strings.TrimRight(strings.TrimSpace(ch.BaseURL), "/")
 	ch.BaseURL = strings.TrimSuffix(ch.BaseURL, "/chat/completions")
@@ -80,9 +118,9 @@ func normalize(ch Channel) (Channel, error) {
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
 		return ch, errors.New("请输入有效的 API 地址，不能包含账号、查询参数或片段")
 	}
-	local := strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback()
-	if u.Scheme != "https" && !(local && u.Scheme == "http") {
-		return ch, errors.New("远程接口请使用 HTTPS，本机接口可使用 HTTP")
+	allowedHTTP := ch.AllowHTTP || isLocalOrPrivateHost(u.Hostname())
+	if u.Scheme != "https" && !(allowedHTTP && u.Scheme == "http") {
+		return ch, errors.New("公网远程接口请使用 HTTPS，本机或内网接口可使用 HTTP；如需强制使用 HTTP，请在配置中勾选「允许 HTTP」")
 	}
 	return ch, nil
 }
@@ -147,7 +185,7 @@ func (s *Service) SaveSettings(cfg Settings) (Settings, error) {
 			session[ch.ID] = key
 		}
 		saved.Channels = append(saved.Channels, store.AIChannel{
-			ID: ch.ID, Name: ch.Name, BaseURL: ch.BaseURL, Models: models, Model: ch.Model, ProtectedKey: sealed,
+			ID: ch.ID, Name: ch.Name, BaseURL: ch.BaseURL, Models: models, Model: ch.Model, AllowHTTP: ch.AllowHTTP, ProtectedKey: sealed,
 		})
 	}
 	if cfg.Enabled && activeModel == "" {
@@ -218,12 +256,24 @@ func (s *Service) active() (connection, string, error) {
 	return connection{}, "", errors.New("请先选择当前渠道和模型")
 }
 
+type PreviewFile struct {
+	Path         string `json:"path"`
+	OrigPath     string `json:"origPath,omitempty"`
+	Status       string `json:"status"`
+	Additions    int    `json:"additions"`
+	Deletions    int    `json:"deletions"`
+	MetadataOnly bool   `json:"metadataOnly,omitempty"`
+	Truncated    bool   `json:"truncated,omitempty"`
+	Content      string `json:"content,omitempty"`
+}
+
 type Preview struct {
-	Text     string `json:"text"`
-	Note     string `json:"note"`
-	Stamp    string `json:"stamp"`
-	Endpoint string `json:"endpoint"`
-	Model    string `json:"model"`
+	Text     string        `json:"text"`
+	Note     string        `json:"note"`
+	Stamp    string        `json:"stamp"`
+	Endpoint string        `json:"endpoint"`
+	Model    string        `json:"model"`
+	Files    []PreviewFile `json:"files,omitempty"`
 }
 
 func prepare(ctx context.Context, cfg connection, req Request) (Preview, error) {

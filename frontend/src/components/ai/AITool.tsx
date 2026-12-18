@@ -9,6 +9,7 @@ import {
   type Result,
 } from "../../../bindings/gitpulse/internal/ai";
 import { AISettings, field, primary, secondary } from "./AISettings";
+import { PreviewPanel } from "./PreviewPanel";
 
 const tools = {
   commit: ["生成提交信息", "根据暂存区生成可编辑的标题和说明"],
@@ -247,7 +248,11 @@ function Assistant({ kind, initial, close, onApply, onLocate, onExecuted }: Assi
       onKeyDown={(e) => e.stopPropagation()}
       className={
         "m-auto p-0 rounded-xl border border-slate-200 shadow-2xl backdrop:bg-slate-950/35 max-h-[90vh] bg-white text-slate-700 text-[12px] " +
-        (configuring ? "w-[min(920px,94vw)]" : "w-[min(780px,94vw)]")
+        (configuring
+          ? "w-[min(920px,94vw)]"
+          : kind === "commit" || kind === "review" || kind === "explain"
+            ? "w-[min(860px,94vw)]"
+            : "w-[min(780px,94vw)]")
       }
     >
       <div className="flex flex-col max-h-[89vh]">
@@ -364,19 +369,12 @@ function Assistant({ kind, initial, close, onApply, onLocate, onExecuted }: Assi
               )}
               {preview && (
                 <>
-                  <details
-                    key={result ? "result" : "preview"}
+                  <PreviewPanel
+                    key={(result ? "result:" : "preview:") + preview.stamp}
+                    kind={kind}
+                    preview={preview}
                     open={!result && kind !== "plan"}
-                    className="border border-slate-200 rounded-lg overflow-hidden"
-                  >
-                    <summary className="cursor-pointer bg-slate-50 py-2.5 px-3 break-all text-slate-600">
-                      <strong className="text-slate-800">发送预览</strong> · {preview.model} ·{" "}
-                      {preview.endpoint}
-                    </summary>
-                    <pre className="p-3 max-h-[32vh] overflow-auto whitespace-pre-wrap break-all text-[11px] select-text">
-                      {preview.text}
-                    </pre>
-                  </details>
+                  />
                   {preview.note && <p className="text-amber-800">{preview.note}</p>}
                 </>
               )}

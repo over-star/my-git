@@ -12,6 +12,7 @@ export type {
     Finding,
     Plan,
     Preview,
+    PreviewFile,
     Request,
     Result,
     Settings
