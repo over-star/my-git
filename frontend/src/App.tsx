@@ -360,6 +360,7 @@ export function App() {
   const [layout, setLayout] = useState<LayoutPrefs>(() => loadCachedLayout());
   const layoutRef = React.useRef<LayoutPrefs>(layout);
   const sidebarStartWidthRef = React.useRef<number>(layout.sidebarWidth);
+  const [conflictSidebarOpen, setConflictSidebarOpen] = useState(false);
 
   const updateLayout = useCallback(
     (patch: Partial<LayoutPrefs>, persist: boolean) => {
@@ -3157,8 +3158,10 @@ export function App() {
       <div className="flex-1 flex min-h-0">
         {activeRepo ? (
           <>
-            <Sidebar
-              key={`sidebar:${activeRepo.path}`}
+            {!(view === "conflicts" && !conflictSidebarOpen) && (
+              <>
+                <Sidebar
+                  key={`sidebar:${activeRepo.path}`}
               width={layout.sidebarWidth}
               branches={branches}
               tags={tags}
@@ -3312,6 +3315,8 @@ export function App() {
                 updateLayout({ sidebarWidth: DEFAULT_LAYOUT.sidebarWidth }, true)
               }
             />
+              </>
+            )}
 
             <main className="flex-1 flex min-w-0 min-h-0">
               {view === "changes" && (
@@ -3394,6 +3399,16 @@ export function App() {
                   key={`conflicts:${activeRepo.path}`}
                   repo={activeRepo}
                   status={status}
+                  layoutMode={layout.conflictLayoutMode}
+                  filesWidth={layout.conflictFilesWidth}
+                  topRatio={layout.conflictTopRatio}
+                  threePaneLeftRatio={layout.conflictThreePaneLeftRatio}
+                  threePaneRightRatio={layout.conflictThreePaneRightRatio}
+                  mainSidebarCollapsed={!conflictSidebarOpen}
+                  onToggleMainSidebar={() =>
+                    setConflictSidebarOpen((v) => !v)
+                  }
+                  onChangeLayout={updateLayout}
                   onRefresh={() => refreshRepo(activeRepo.path)}
                   onNotify={notify}
                   onGoToChanges={() => setView("changes")}

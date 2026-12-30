@@ -40,11 +40,16 @@ func normalizeWindowState(in WindowState) WindowState {
 }
 
 type LayoutState struct {
-	SidebarWidth           float64 `json:"sidebarWidth,omitempty"`
-	ChangesLeftRatio       float64 `json:"changesLeftRatio,omitempty"`
-	ChangesUnstagedRatio   float64 `json:"changesUnstagedRatio,omitempty"`
-	HistoryBottomRatio     float64 `json:"historyBottomRatio,omitempty"`
-	HistoryDetailLeftRatio float64 `json:"historyDetailLeftRatio,omitempty"`
+	SidebarWidth               float64 `json:"sidebarWidth,omitempty"`
+	ChangesLeftRatio           float64 `json:"changesLeftRatio,omitempty"`
+	ChangesUnstagedRatio       float64 `json:"changesUnstagedRatio,omitempty"`
+	HistoryBottomRatio         float64 `json:"historyBottomRatio,omitempty"`
+	HistoryDetailLeftRatio     float64 `json:"historyDetailLeftRatio,omitempty"`
+	ConflictLayoutMode         string  `json:"conflictLayoutMode,omitempty"`
+	ConflictFilesWidth         float64 `json:"conflictFilesWidth,omitempty"`
+	ConflictTopRatio           float64 `json:"conflictTopRatio,omitempty"`
+	ConflictThreePaneLeftRatio float64 `json:"conflictThreePaneLeftRatio,omitempty"`
+	ConflictThreePaneRightRatio float64 `json:"conflictThreePaneRightRatio,omitempty"`
 }
 
 type AppSettings struct {

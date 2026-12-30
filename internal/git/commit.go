@@ -184,6 +184,14 @@ func GetMergeCommitMessage(ctx context.Context, loc RepoLocation) (string, strin
 				return sum, desc, nil
 			}
 		}
+	case "revert":
+		if out, _, err := RunGit(ctx, loc, "log", "-1", "--format=%s", "REVERT_HEAD"); err == nil {
+			sum := strings.TrimSpace(out)
+			if sum != "" {
+				return fmt.Sprintf("Revert \"%s\"", sum), "", nil
+			}
+		}
+		return "Revert commit", "", nil
 	case "merge":
 		if branch != "" {
 			branch = strings.TrimPrefix(branch, "remotes/")

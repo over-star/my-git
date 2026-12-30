@@ -18,4 +18,9 @@ export interface LayoutState {
     "changesUnstagedRatio"?: number;
     "historyBottomRatio"?: number;
     "historyDetailLeftRatio"?: number;
+    "conflictLayoutMode"?: string;
+    "conflictFilesWidth"?: number;
+    "conflictTopRatio"?: number;
+    "conflictThreePaneLeftRatio"?: number;
+    "conflictThreePaneRightRatio"?: number;
 }

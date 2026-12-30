@@ -1,9 +1,16 @@
+export type ConflictLayoutMode = "split" | "three-pane";
+
 export interface LayoutPrefs {
   sidebarWidth: number;
   changesLeftRatio: number;
   changesUnstagedRatio: number;
   historyBottomRatio: number;
   historyDetailLeftRatio: number;
+  conflictLayoutMode: ConflictLayoutMode;
+  conflictFilesWidth: number;
+  conflictTopRatio: number;
+  conflictThreePaneLeftRatio: number;
+  conflictThreePaneRightRatio: number;
 }
 
 export const DEFAULT_LAYOUT: LayoutPrefs = {
@@ -12,6 +19,11 @@ export const DEFAULT_LAYOUT: LayoutPrefs = {
   changesUnstagedRatio: 0.5,
   historyBottomRatio: 0.46,
   historyDetailLeftRatio: 0.42,
+  conflictLayoutMode: "three-pane",
+  conflictFilesWidth: 232,
+  conflictTopRatio: 0.56,
+  conflictThreePaneLeftRatio: 0.3333,
+  conflictThreePaneRightRatio: 0.3333,
 };
 
 const LAYOUT_CACHE_KEY = "gitpulse:layout:v1";
@@ -33,8 +45,35 @@ function pickNumber(
   return clamp(value, min, max);
 }
 
-export function normalizeLayout(raw?: Partial<LayoutPrefs> | null): LayoutPrefs {
+function pickConflictLayoutMode(value: unknown): ConflictLayoutMode {
+  return value === "split" || value === "three-pane"
+    ? value
+    : DEFAULT_LAYOUT.conflictLayoutMode;
+}
+
+export interface RawLayoutPrefs extends Partial<Omit<LayoutPrefs, "conflictLayoutMode">> {
+  conflictLayoutMode?: string;
+}
+
+export function normalizeLayout(raw?: RawLayoutPrefs | null): LayoutPrefs {
   if (!raw) return { ...DEFAULT_LAYOUT };
+  let left = pickNumber(
+    raw.conflictThreePaneLeftRatio,
+    DEFAULT_LAYOUT.conflictThreePaneLeftRatio,
+    0.18,
+    0.42
+  );
+  let right = pickNumber(
+    raw.conflictThreePaneRightRatio,
+    DEFAULT_LAYOUT.conflictThreePaneRightRatio,
+    0.18,
+    0.42
+  );
+  if (left + right > 0.78) {
+    const scale = 0.78 / (left + right);
+    left = Number((left * scale).toFixed(4));
+    right = Number((right * scale).toFixed(4));
+  }
   return {
     sidebarWidth: Math.round(
       pickNumber(raw.sidebarWidth, DEFAULT_LAYOUT.sidebarWidth, 200, 560)
@@ -63,17 +102,40 @@ export function normalizeLayout(raw?: Partial<LayoutPrefs> | null): LayoutPrefs 
       0.2,
       0.75
     ),
+    conflictLayoutMode: pickConflictLayoutMode(raw.conflictLayoutMode),
+    conflictFilesWidth: Math.round(
+      pickNumber(
+        raw.conflictFilesWidth,
+        DEFAULT_LAYOUT.conflictFilesWidth,
+        168,
+        420
+      )
+    ),
+    conflictTopRatio: pickNumber(
+      raw.conflictTopRatio,
+      DEFAULT_LAYOUT.conflictTopRatio,
+      0.22,
+      0.78
+    ),
+    conflictThreePaneLeftRatio: left,
+    conflictThreePaneRightRatio: right,
   };
 }
 
-export function hasPersistedLayout(raw?: Partial<LayoutPrefs> | null): boolean {
+export function hasPersistedLayout(raw?: RawLayoutPrefs | null): boolean {
   if (!raw) return false;
   return (
     (raw.sidebarWidth ?? 0) > 0 ||
     (raw.changesLeftRatio ?? 0) > 0 ||
     (raw.changesUnstagedRatio ?? 0) > 0 ||
     (raw.historyBottomRatio ?? 0) > 0 ||
-    (raw.historyDetailLeftRatio ?? 0) > 0
+    (raw.historyDetailLeftRatio ?? 0) > 0 ||
+    raw.conflictLayoutMode === "split" ||
+    raw.conflictLayoutMode === "three-pane" ||
+    (raw.conflictFilesWidth ?? 0) > 0 ||
+    (raw.conflictTopRatio ?? 0) > 0 ||
+    (raw.conflictThreePaneLeftRatio ?? 0) > 0 ||
+    (raw.conflictThreePaneRightRatio ?? 0) > 0
   );
 }
 

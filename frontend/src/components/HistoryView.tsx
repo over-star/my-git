@@ -1268,16 +1268,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         }
                         if (ref.kind === "local" && ref.isHead) {
                           return (
-                            <button
+                            <span
                               key={ri}
-                              type="button"
-                              title={`${ref.tooltip}\nClick to filter by ${ref.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (ref.filterRef) onSelectBranch(ref.filterRef);
-                              }}
+                              title={ref.tooltip}
                               style={{ backgroundColor: laneColor }}
-                              className="px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold text-white shrink-0 inline-flex items-center gap-1 cursor-pointer hover:brightness-110 transition-all shadow-2xs"
+                              className="px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold text-white shrink-0 inline-flex items-center gap-1 shadow-2xs"
                             >
                               <span className="w-1.5 h-1.5 rounded-full bg-white/95 shrink-0" />
                               <span>{ref.name}</span>
@@ -1287,21 +1282,16 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                   {ref.syncedRemotes.join(",")}
                                 </span>
                               )}
-                            </button>
+                            </span>
                           );
                         }
                         if (ref.kind === "local") {
                           return (
-                            <button
+                            <span
                               key={ri}
-                              type="button"
-                              title={`${ref.tooltip}\nClick to filter by ${ref.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (ref.filterRef) onSelectBranch(ref.filterRef);
-                              }}
+                              title={ref.tooltip}
                               style={{ borderLeftColor: laneColor }}
-                              className="px-1.5 py-0.5 rounded text-[11px] font-mono font-medium shrink-0 inline-flex items-center gap-1 bg-[#f8fafc] text-[#0f172a] border border-[#cbd5e1] border-l-[3px] hover:bg-[#e0f2fe] cursor-pointer transition-colors"
+                              className="px-1.5 py-0.5 rounded text-[11px] font-mono font-medium shrink-0 inline-flex items-center gap-1 bg-[#f8fafc] text-[#0f172a] border border-[#cbd5e1] border-l-[3px]"
                             >
                               <span>{ref.name}</span>
                               {ref.syncedRemotes && ref.syncedRemotes.length > 0 && (
@@ -1310,41 +1300,31 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                   {ref.syncedRemotes.join(",")}
                                 </span>
                               )}
-                            </button>
+                            </span>
                           );
                         }
                         if (ref.kind === "remote") {
                           return (
-                            <button
+                            <span
                               key={ri}
-                              type="button"
-                              title={`${ref.tooltip}\nClick to filter by ${ref.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (ref.filterRef) onSelectBranch(ref.filterRef);
-                              }}
+                              title={ref.tooltip}
                               style={{ borderLeftColor: laneColor }}
-                              className="px-1.5 py-0.5 rounded text-[11px] font-mono font-medium shrink-0 inline-flex items-center gap-1 bg-[#fff7ed] text-[#c2410c] border border-[#fed7aa] border-l-[3px] hover:bg-[#ffedd5] cursor-pointer transition-colors"
+                              className="px-1.5 py-0.5 rounded text-[11px] font-mono font-medium shrink-0 inline-flex items-center gap-1 bg-[#fff7ed] text-[#c2410c] border border-[#fed7aa] border-l-[3px]"
                             >
                               <Cloud className="w-2.5 h-2.5 shrink-0" />
                               <span>{ref.name}</span>
-                            </button>
+                            </span>
                           );
                         }
                         return (
-                          <button
+                          <span
                             key={ri}
-                            type="button"
-                            title={`${ref.tooltip}\nClick to filter by tag ${ref.name}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (ref.filterRef) onSelectBranch(ref.filterRef);
-                            }}
-                            className="px-1.5 py-0.5 rounded text-[11px] font-mono font-medium shrink-0 inline-flex items-center gap-1 bg-[#f0fdf4] text-[#15803d] border border-[#bbf7d0] hover:bg-[#dcfce7] cursor-pointer transition-colors"
+                            title={ref.tooltip}
+                            className="px-1.5 py-0.5 rounded text-[11px] font-mono font-medium shrink-0 inline-flex items-center gap-1 bg-[#f0fdf4] text-[#15803d] border border-[#bbf7d0]"
                           >
                             <TagIcon className="w-3 h-3" />
                             <span>{ref.name}</span>
-                          </button>
+                          </span>
                         );
                       })}
                       <span

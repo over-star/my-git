@@ -64,7 +64,7 @@ type RepoStatus struct {
 	Upstream    string       `json:"upstream"`
 	Ahead       int          `json:"ahead"`
 	Behind      int          `json:"behind"`
-	MergeState  string       `json:"mergeState"` // "", "merge", "rebase", "cherry-pick"
+	MergeState  string       `json:"mergeState"` // "", "merge", "rebase", "cherry-pick", "revert"
 	MergeBranch string       `json:"mergeBranch"`
 	Unstaged    []FileStatus `json:"unstaged"`
 	Staged      []FileStatus `json:"staged"`
@@ -249,6 +249,8 @@ type ConflictFileContent struct {
 	Blocks        []ConflictBlock `json:"blocks"`
 	HasConflicts  bool            `json:"hasConflicts"`
 	IsBinary      bool            `json:"isBinary"`
+	Truncated     bool            `json:"truncated"`
+	FileSize      int64           `json:"fileSize"`
 }
 
 // CloneProgressEvent streams clone progress to the frontend.

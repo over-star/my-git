@@ -909,6 +909,8 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                   ? "Rebase"
                   : status?.mergeState === "cherry-pick"
                   ? "Cherry-pick"
+                  : status?.mergeState === "revert"
+                  ? "Revert"
                   : "Merge"}{" "}
                 in progress:
               </strong>{" "}
@@ -951,6 +953,8 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                   ? "Continue Rebase"
                   : mergeState === "cherry-pick"
                   ? "Continue Cherry-pick"
+                  : mergeState === "revert"
+                  ? "Continue Revert"
                   : "Continue Merge"}
               </button>
             )}
@@ -973,6 +977,8 @@ export const ChangesView: React.FC<ChangesViewProps> = ({
                 ? "Abort Rebase"
                 : mergeState === "cherry-pick"
                 ? "Abort Cherry-pick"
+                : mergeState === "revert"
+                ? "Abort Revert"
                 : "Abort Merge"}
             </button>
           </div>

@@ -158,6 +158,8 @@ export interface ConflictFileContent {
     "blocks": ConflictBlock[] | null;
     "hasConflicts": boolean;
     "isBinary": boolean;
+    "truncated": boolean;
+    "fileSize": number;
 }
 
 /**
@@ -410,7 +412,7 @@ export interface RepoStatus {
     "behind": number;
 
     /**
-     * "", "merge", "rebase", "cherry-pick"
+     * "", "merge", "rebase", "cherry-pick", "revert"
      */
     "mergeState": string;
     "mergeBranch": string;

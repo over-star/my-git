@@ -403,6 +403,68 @@ func TestCherryPickAndRebaseLifecycle(t *testing.T) {
 	}
 }
 
+func TestRevertConflictAndLargeFileTruncation(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	loc, err := InitRepo(ctx, dir)
+	if err != nil {
+		t.Fatalf("InitRepo failed: %v", err)
+	}
+	_, _, _ = RunGit(ctx, loc, "config", "user.name", "Test User")
+	_, _, _ = RunGit(ctx, loc, "config", "user.email", "test@example.com")
+
+	appPath := filepath.Join(dir, "app.txt")
+	_ = os.WriteFile(appPath, []byte("v1\n"), 0o644)
+	_ = StageAll(ctx, loc)
+	if res, err := Commit(ctx, loc, "c1", "", false); err != nil || !res.Success {
+		t.Fatalf("c1 failed: %+v %v", res, err)
+	}
+
+	_ = os.WriteFile(appPath, []byte("v2\n"), 0o644)
+	_ = StageAll(ctx, loc)
+	if res, err := Commit(ctx, loc, "c2", "", false); err != nil || !res.Success {
+		t.Fatalf("c2 failed: %+v %v", res, err)
+	}
+	c2Out, _, _ := RunGit(ctx, loc, "rev-parse", "HEAD")
+	c2Hash := strings.TrimSpace(c2Out)
+
+	_ = os.WriteFile(appPath, []byte("v3\n"), 0o644)
+	_ = StageAll(ctx, loc)
+	if res, err := Commit(ctx, loc, "c3", "", false); err != nil || !res.Success {
+		t.Fatalf("c3 failed: %+v %v", res, err)
+	}
+
+	// Revert c2 should conflict and detect MergeState == "revert"
+	rvRes, err := RevertCommit(ctx, loc, c2Hash, false)
+	if err != nil {
+		t.Fatalf("RevertCommit error: %v", err)
+	}
+	if rvRes.Success || rvRes.ErrorCode != "CONFLICT" {
+		t.Fatalf("expected CONFLICT on revert, got: %+v", rvRes)
+	}
+	st, err := GetRepoStatus(ctx, loc)
+	if err != nil || st.MergeState != "revert" {
+		t.Fatalf("expected mergeState=revert, got: %+v err=%v", st, err)
+	}
+	abRes, err := AbortMerge(ctx, loc)
+	if err != nil || !abRes.Success || !strings.Contains(abRes.Message, "revert") {
+		t.Fatalf("expected AbortMerge to abort revert, got: %+v err=%v", abRes, err)
+	}
+
+	// Large file (>2MB) should return Truncated=true without truncating raw content
+	large := strings.Repeat("a", maxConflictFileBytes+128)
+	if err := os.WriteFile(filepath.Join(dir, "huge.txt"), []byte(large), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cf, err := GetConflictFile(ctx, loc, "huge.txt")
+	if err != nil {
+		t.Fatalf("GetConflictFile huge.txt failed: %v", err)
+	}
+	if !cf.Truncated || cf.FileSize <= maxConflictFileBytes || cf.RawContent != "" {
+		t.Fatalf("expected Truncated=true with empty RawContent, got truncated=%v size=%d rawLen=%d", cf.Truncated, cf.FileSize, len(cf.RawContent))
+	}
+}
+
 func TestPushWithOptionsForceWithLease(t *testing.T) {
 	ctx := context.Background()
 	bareDir := t.TempDir()

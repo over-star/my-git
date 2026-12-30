@@ -48,11 +48,16 @@ func TestLayoutStatePersistence(t *testing.T) {
 	}
 
 	want := LayoutState{
-		SidebarWidth:           310,
-		ChangesLeftRatio:       0.38,
-		ChangesUnstagedRatio:   0.62,
-		HistoryBottomRatio:     0.52,
-		HistoryDetailLeftRatio: 0.35,
+		SidebarWidth:                310,
+		ChangesLeftRatio:            0.38,
+		ChangesUnstagedRatio:        0.62,
+		HistoryBottomRatio:          0.52,
+		HistoryDetailLeftRatio:      0.35,
+		ConflictLayoutMode:          "three-pane",
+		ConflictFilesWidth:          260,
+		ConflictTopRatio:            0.6,
+		ConflictThreePaneLeftRatio:  0.31,
+		ConflictThreePaneRightRatio: 0.34,
 	}
 	st.SaveLayoutState(want)
 

@@ -107,7 +107,7 @@ function matchMarkerLine(
   while (i < line.length && line[i] === ch) i++;
   const rest = line.slice(i);
   if (rest === "") return "";
-  if (allowLabel && rest[0] === " ") return rest.trim();
+  if (allowLabel && (rest[0] === " " || rest[0] === "\t")) return rest.trim();
   return null;
 }
 
@@ -153,11 +153,17 @@ export function extractConflictLabels(
   };
 }
 
-/**
- * Computes minimal edit hunks transforming array `a` into array `b`
- * using Myers O(ND) diff with common prefix/suffix trimming.
- */
-export function diffLines(a: string[], b: string[]): EditHunk[] {
+export interface ConflictDocBuildResult {
+  segments: ConflictDocumentSegment[];
+  usedFallbackDiff: boolean;
+}
+
+interface DiffLinesResult {
+  hunks: EditHunk[];
+  usedFallback: boolean;
+}
+
+function diffLinesInternal(a: string[], b: string[]): DiffLinesResult {
   let prefix = 0;
   while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
     prefix++;
@@ -176,12 +182,18 @@ export function diffLines(a: string[], b: string[]): EditHunk[] {
   const N = aMid.length;
   const M = bMid.length;
 
-  if (N === 0 && M === 0) return [];
+  if (N === 0 && M === 0) return { hunks: [], usedFallback: false };
   if (N === 0) {
-    return [{ aStart: prefix, aEnd: prefix, bStart: prefix, bEnd: prefix + M }];
+    return {
+      hunks: [{ aStart: prefix, aEnd: prefix, bStart: prefix, bEnd: prefix + M }],
+      usedFallback: false,
+    };
   }
   if (M === 0) {
-    return [{ aStart: prefix, aEnd: prefix + N, bStart: prefix, bEnd: prefix }];
+    return {
+      hunks: [{ aStart: prefix, aEnd: prefix + N, bStart: prefix, bEnd: prefix }],
+      usedFallback: false,
+    };
   }
 
   const maxD = Math.min(N + M, 2000);
@@ -214,14 +226,17 @@ export function diffLines(a: string[], b: string[]): EditHunk[] {
   }
 
   if (foundD < 0) {
-    return [
-      {
-        aStart: prefix,
-        aEnd: prefix + N,
-        bStart: prefix,
-        bEnd: prefix + M,
-      },
-    ];
+    return {
+      hunks: [
+        {
+          aStart: prefix,
+          aEnd: prefix + N,
+          bStart: prefix,
+          bEnd: prefix + M,
+        },
+      ],
+      usedFallback: true,
+    };
   }
 
   // Backtrack edit operations from (N, M) back to (0, 0)
@@ -286,7 +301,15 @@ export function diffLines(a: string[], b: string[]): EditHunk[] {
     });
   }
 
-  return hunks;
+  return { hunks, usedFallback: false };
+}
+
+/**
+ * Computes minimal edit hunks transforming array `a` into array `b`
+ * using Myers O(ND) diff with common prefix/suffix trimming.
+ */
+export function diffLines(a: string[], b: string[]): EditHunk[] {
+  return diffLinesInternal(a, b).hunks;
 }
 
 /**
@@ -377,22 +400,24 @@ export function buildSideBySideDiffRows(
 }
 
 /**
- * Builds a true 3-way merge document from Base (:1:), Ours (:2:), and Theirs (:3:).
- * Separates unchanged context (`normal`), non-conflicting changes (`change` — 修改点),
- * and true overlapping conflicts (`conflict` — 冲突点).
+ * Builds a true 3-way merge document from Base (:1:), Ours (:2:), and Theirs (:3:),
+ * returning fallback-diff metadata when Myers diff hits the safety cap.
  */
-export function buildThreeWayConflictDocument(
+export function buildThreeWayConflictDocumentWithMeta(
   baseText: string,
   oursText: string,
   theirsText: string,
   labels: ConflictLabels
-): ConflictDocumentSegment[] {
+): ConflictDocBuildResult {
   const baseLines = normalizeNewlines(baseText).split("\n");
   const oursLines = normalizeNewlines(oursText).split("\n");
   const theirsLines = normalizeNewlines(theirsText).split("\n");
 
-  const oursEdits = diffLines(baseLines, oursLines);
-  const theirsEdits = diffLines(baseLines, theirsLines);
+  const oursDiff = diffLinesInternal(baseLines, oursLines);
+  const theirsDiff = diffLinesInternal(baseLines, theirsLines);
+  const oursEdits = oursDiff.hunks;
+  const theirsEdits = theirsDiff.hunks;
+  const usedFallbackDiff = oursDiff.usedFallback || theirsDiff.usedFallback;
 
   const segments: ConflictDocumentSegment[] = [];
   let basePos = 0;
@@ -560,21 +585,41 @@ export function buildThreeWayConflictDocument(
     pushNormal(baseLines.length - basePos);
   }
 
-  return segments;
+  return { segments, usedFallbackDiff };
 }
 
 /**
- * Builds a 2-way conflict document for Add/Add conflicts where no Base (:1:) exists,
- * directly diffing Ours (:2:) vs Theirs (:3:).
+ * Builds a true 3-way merge document from Base (:1:), Ours (:2:), and Theirs (:3:).
+ * Separates unchanged context (`normal`), non-conflicting changes (`change` — 修改点),
+ * and true overlapping conflicts (`conflict` — 冲突点).
  */
-export function buildTwoWayConflictDocument(
+export function buildThreeWayConflictDocument(
+  baseText: string,
   oursText: string,
   theirsText: string,
   labels: ConflictLabels
 ): ConflictDocumentSegment[] {
+  return buildThreeWayConflictDocumentWithMeta(
+    baseText,
+    oursText,
+    theirsText,
+    labels
+  ).segments;
+}
+
+/**
+ * Builds a 2-way conflict document for Add/Add conflicts where no Base (:1:) exists,
+ * returning fallback-diff metadata when Myers diff hits the safety cap.
+ */
+export function buildTwoWayConflictDocumentWithMeta(
+  oursText: string,
+  theirsText: string,
+  labels: ConflictLabels
+): ConflictDocBuildResult {
   const oursLines = normalizeNewlines(oursText).split("\n");
   const theirsLines = normalizeNewlines(theirsText).split("\n");
-  const hunks = diffLines(oursLines, theirsLines);
+  const diffRes = diffLinesInternal(oursLines, theirsLines);
+  const hunks = diffRes.hunks;
 
   const segments: ConflictDocumentSegment[] = [];
   let oi = 0;
@@ -634,7 +679,23 @@ export function buildTwoWayConflictDocument(
     });
   }
 
-  return segments;
+  return { segments, usedFallbackDiff: diffRes.usedFallback };
+}
+
+/**
+ * Builds a 2-way conflict document for Add/Add conflicts where no Base (:1:) exists,
+ * directly diffing Ours (:2:) vs Theirs (:3:).
+ */
+export function buildTwoWayConflictDocument(
+  oursText: string,
+  theirsText: string,
+  labels: ConflictLabels
+): ConflictDocumentSegment[] {
+  return buildTwoWayConflictDocumentWithMeta(
+    oursText,
+    theirsText,
+    labels
+  ).segments;
 }
 
 /**
@@ -868,13 +929,71 @@ export function buildMergedText(segments: ConflictDocumentSegment[]): string {
 
 export function hasConflictMarkers(text: string): boolean {
   const lines = normalizeNewlines(text).split("\n");
-  let hasStart = false;
-  let hasMid = false;
-  let hasEnd = false;
+  let state: "normal" | "ours" | "base" | "theirs" = "normal";
   for (const line of lines) {
-    if (matchMarkerLine(line, "<<<<<<<", true) !== null) hasStart = true;
-    else if (matchMarkerLine(line, "=======", false) !== null) hasMid = true;
-    else if (matchMarkerLine(line, ">>>>>>>", true) !== null) hasEnd = true;
+    if (state === "normal") {
+      if (matchMarkerLine(line, "<<<<<<<", true) !== null) {
+        state = "ours";
+      }
+    } else if (state === "ours") {
+      if (matchMarkerLine(line, "|||||||", true) !== null) {
+        state = "base";
+      } else if (matchMarkerLine(line, "=======", false) !== null) {
+        state = "theirs";
+      } else if (matchMarkerLine(line, "<<<<<<<", true) !== null) {
+        // Nested or repeated start marker keeps us in conflict state
+        state = "ours";
+      }
+    } else if (state === "base") {
+      if (matchMarkerLine(line, "=======", false) !== null) {
+        state = "theirs";
+      }
+    } else {
+      if (matchMarkerLine(line, ">>>>>>>", true) !== null) {
+        return true;
+      }
+    }
   }
-  return hasStart && hasMid && hasEnd;
+  return false;
+}
+
+/**
+ * Checks whether the working-tree conflicted file differs materially from the
+ * raw conflict structure reconstructed from Git index stages (:1:/:2:/:3:).
+ * This avoids silently overwriting external edits (e.g. partial resolutions in VS Code).
+ */
+export function hasExternalDiskEdits(
+  rawText: string,
+  indexSegments: ConflictDocumentSegment[]
+): boolean {
+  const diskSegments = parseConflictDocument(rawText);
+  const diskConflicts = diskSegments.filter(
+    (s): s is ConflictSegment => s.kind === "conflict"
+  );
+  const indexConflicts = indexSegments.filter(
+    (s): s is ConflictSegment => s.kind === "conflict"
+  );
+  if (diskConflicts.length !== indexConflicts.length) {
+    return true;
+  }
+  for (let i = 0; i < diskConflicts.length; i++) {
+    if (
+      !arraysEqual(diskConflicts[i].oursLines, indexConflicts[i].oursLines) ||
+      !arraysEqual(diskConflicts[i].theirsLines, indexConflicts[i].theirsLines)
+    ) {
+      return true;
+    }
+  }
+  const diskNonConflictLines: string[] = [];
+  for (const s of diskSegments) {
+    if (s.kind === "normal") diskNonConflictLines.push(...s.lines);
+  }
+  const indexNonConflictLines: string[] = [];
+  for (const s of indexSegments) {
+    if (s.kind === "normal") indexNonConflictLines.push(...s.lines);
+    else if (s.kind === "change") {
+      indexNonConflictLines.push(...getSegmentResolvedLines(s));
+    }
+  }
+  return !arraysEqual(diskNonConflictLines, indexNonConflictLines);
 }

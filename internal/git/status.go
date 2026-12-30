@@ -279,6 +279,7 @@ func detectMergeState(ctx context.Context, loc RepoLocation) (string, string) {
 		{"rebase-merge", "rebase"},
 		{"rebase-apply", "rebase"},
 		{"CHERRY_PICK_HEAD", "cherry-pick"},
+		{"REVERT_HEAD", "revert"},
 	}
 
 	args := []string{"rev-parse"}

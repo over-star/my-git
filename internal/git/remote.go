@@ -658,20 +658,31 @@ func isBinaryBytes(raw []byte) bool {
 	return bytes.IndexByte(raw[:checkLen], 0) >= 0
 }
 
-func readGitIndexStage(ctx context.Context, loc RepoLocation, stage int, slashPath string) (content string, ok bool, isBinary bool) {
+const maxConflictFileBytes = 2 * 1024 * 1024
+
+func readGitIndexStage(ctx context.Context, loc RepoLocation, stage int, slashPath string) (content string, ok bool, isBinary bool, tooLarge bool, size int64) {
 	spec := fmt.Sprintf(":%d:%s", stage, slashPath)
+	if sOut, _, serr := RunGit(ctx, loc, "cat-file", "-s", spec); serr == nil {
+		sz, _ := strconv.ParseInt(strings.TrimSpace(sOut), 10, 64)
+		if sz > maxConflictFileBytes {
+			return "", false, false, true, sz
+		}
+		size = sz
+	} else {
+		return "", false, false, false, 0
+	}
 	stdout, _, err := RunGit(ctx, loc, "show", spec)
 	if err != nil {
-		return "", false, false
+		return "", false, false, false, 0
 	}
 	raw := []byte(stdout)
-	if len(raw) > 2*1024*1024 {
-		return "", false, false
+	if int64(len(raw)) > maxConflictFileBytes {
+		return "", false, false, true, int64(len(raw))
 	}
 	if isBinaryBytes(raw) {
-		return "", true, true
+		return "", true, true, false, size
 	}
-	return strings.ReplaceAll(stdout, "\r\n", "\n"), true, false
+	return strings.ReplaceAll(stdout, "\r\n", "\n"), true, false, false, size
 }
 
 func isMarkerLine(line, marker string, allowLabel bool) (string, bool) {
@@ -699,8 +710,13 @@ func GetConflictFile(ctx context.Context, loc RepoLocation, relPath string) (Con
 	res := ConflictFileContent{Path: relPath, Blocks: []ConflictBlock{}}
 	slashPath := filepath.ToSlash(relPath)
 
-	rawBytes, _, readErr := readRepoFileBytes(ctx, loc, relPath, 2*1024*1024)
+	rawBytes, rawSize, readErr := readRepoFileBytes(ctx, loc, relPath, maxConflictFileBytes+1)
 	if readErr == nil {
+		res.FileSize = rawSize
+		if rawSize > maxConflictFileBytes {
+			res.Truncated = true
+			return res, nil
+		}
 		if isBinaryBytes(rawBytes) {
 			res.IsBinary = true
 			return res, nil
@@ -710,21 +726,39 @@ func GetConflictFile(ctx context.Context, loc RepoLocation, relPath string) (Con
 	}
 
 	// Fetch 3-way stages from Git index (:1: = common ancestor/base, :2: = ours/HEAD, :3: = theirs/incoming).
-	if base, ok, bin := readGitIndexStage(ctx, loc, 1, slashPath); bin {
+	if base, ok, bin, tooLarge, sz := readGitIndexStage(ctx, loc, 1, slashPath); tooLarge {
+		res.Truncated = true
+		if sz > res.FileSize {
+			res.FileSize = sz
+		}
+		return res, nil
+	} else if bin {
 		res.IsBinary = true
 		return res, nil
 	} else if ok {
 		res.BaseContent = base
 		res.HasBase = true
 	}
-	if ours, ok, bin := readGitIndexStage(ctx, loc, 2, slashPath); bin {
+	if ours, ok, bin, tooLarge, sz := readGitIndexStage(ctx, loc, 2, slashPath); tooLarge {
+		res.Truncated = true
+		if sz > res.FileSize {
+			res.FileSize = sz
+		}
+		return res, nil
+	} else if bin {
 		res.IsBinary = true
 		return res, nil
 	} else if ok {
 		res.OursContent = ours
 		res.HasOurs = true
 	}
-	if theirs, ok, bin := readGitIndexStage(ctx, loc, 3, slashPath); bin {
+	if theirs, ok, bin, tooLarge, sz := readGitIndexStage(ctx, loc, 3, slashPath); tooLarge {
+		res.Truncated = true
+		if sz > res.FileSize {
+			res.FileSize = sz
+		}
+		return res, nil
+	} else if bin {
 		res.IsBinary = true
 		return res, nil
 	} else if ok {
@@ -840,7 +874,7 @@ func WriteRepoFile(ctx context.Context, loc RepoLocation, relPath string, conten
 	return os.WriteFile(fullPath, []byte(content), 0o644)
 }
 
-// AbortMerge aborts an active merge, rebase, or cherry-pick.
+// AbortMerge aborts an active merge, rebase, cherry-pick, or revert.
 func AbortMerge(ctx context.Context, loc RepoLocation) (OpResult, error) {
 	state, _ := detectMergeState(ctx, loc)
 	var args []string
@@ -849,6 +883,8 @@ func AbortMerge(ctx context.Context, loc RepoLocation) (OpResult, error) {
 		args = []string{"rebase", "--abort"}
 	case "cherry-pick":
 		args = []string{"cherry-pick", "--abort"}
+	case "revert":
+		args = []string{"revert", "--abort"}
 	default:
 		args = []string{"merge", "--abort"}
 	}
@@ -860,7 +896,7 @@ func AbortMerge(ctx context.Context, loc RepoLocation) (OpResult, error) {
 	return OpResult{Success: true, Message: "Aborted " + firstNonEmpty(state, "merge"), Output: combined}, nil
 }
 
-// ContinueInProgressOp continues an active merge, rebase, or cherry-pick after conflicts are resolved.
+// ContinueInProgressOp continues an active merge, rebase, cherry-pick, or revert after conflicts are resolved.
 func ContinueInProgressOp(ctx context.Context, loc RepoLocation) (OpResult, error) {
 	state, _ := detectMergeState(ctx, loc)
 	var args []string
@@ -869,10 +905,12 @@ func ContinueInProgressOp(ctx context.Context, loc RepoLocation) (OpResult, erro
 		args = []string{"-c", "core.editor=true", "rebase", "--continue"}
 	case "cherry-pick":
 		args = []string{"-c", "core.editor=true", "cherry-pick", "--continue"}
+	case "revert":
+		args = []string{"-c", "core.editor=true", "revert", "--continue"}
 	case "merge":
 		args = []string{"-c", "core.editor=true", "merge", "--continue"}
 	default:
-		return OpResult{Success: false, Message: "No merge, rebase, or cherry-pick in progress"}, nil
+		return OpResult{Success: false, Message: "No merge, rebase, cherry-pick, or revert in progress"}, nil
 	}
 	stdout, stderr, err := RunGitOp(ctx, loc, args...)
 	return classifyMergeOrRebaseResult("Continued "+state, stdout, stderr, err), nil
